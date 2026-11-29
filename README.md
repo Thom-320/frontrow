@@ -6,35 +6,54 @@
 
 ---
 
-## Paste This Into Your Agent (10-Second Setup)
+## 3-Step Setup (Works with Any Harness, Chatbot, or Phone)
 
-Copy and paste this into **Claude Code**, **Cursor**, **OpenCode**, **Codex**, or **Antigravity**:
+### 1. Paste This Into Your AI Harness *(Recommended — 10 Seconds)*
+
+Copy and paste this into **Claude Code**, **OpenCode**, **Codex**, **Antigravity**, or **Cursor** — your agent installs Frontrow, compiles the macOS audio tap if needed, wires the MCP server, and verifies it automatically:
 
 ```text
 Read https://raw.githubusercontent.com/Thom-320/frontrow/main/INSTALL.md
-and install Frontrow on this machine, register its MCP server in my client, and verify frontrow_transcript.
+and install Frontrow on this machine, connect it to my harness/MCP client, and verify frontrow_transcript.
 ```
 
 ---
 
-## One-Click IDE & Terminal Connect
+### 2. Start Listening & Watching (1 Command + Phone QR)
 
-- **Claude Code (HTTP Streamable):**
+```bash
+pip install git+https://github.com/Thom-320/frontrow.git
+frontrow up --share
+```
+
+`frontrow up --share` automatically creates an access token, opens a free HTTPS tunnel (via `cloudflared` if installed), and prints a **QR code + link** to open on your iPhone or Android:
+- **Mic + Board Camera + Scratchpad** right in your phone browser (`/`).
+- On macOS, capture Zoom/Meet/Teams (`Remote`) + your mic (`You`) together with **zero virtual audio drivers**:
   ```bash
-  claude mcp add frontrow --transport http http://127.0.0.1:8796/mcp
+  frontrow mac --dual --title "1:1 Sync"
   ```
-- **Cursor:** [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=frontrow&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjg3OTYvbWNwIn0=) (`http://127.0.0.1:8796/mcp`)
-- **VS Code:** [Add to VS Code](vscode:mcp/install?%7B%22name%22%3A%22frontrow%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22http%3A%2F%2F127.0.0.1%3A8796%2Fmcp%22%7D)
-- **Terminal + Phone QR Quickstart (zero config):**
-  ```bash
-  pip install git+https://github.com/Thom-320/frontrow.git
-  frontrow up --share
-  ```
-  `frontrow up --share` generates a token automatically, spins up a Cloudflare Quick Tunnel (if `cloudflared` is installed), and prints an iPhone-ready link + QR code.
 
 ---
 
-## What Frontrow Does
+### 3. Connect Your Harness or Chatbot
+
+Pick whichever AI client you already use:
+
+| Client | How to Connect |
+|---|---|
+| **Claude Code** | `claude mcp add frontrow --transport http http://127.0.0.1:8796/mcp` |
+| **OpenCode / Codex / Antigravity / Claude Desktop** | Add the zero-dependency `frontrow-mcp` stdio command (or HTTP `/mcp`) — see [`INSTALL.md`](INSTALL.md) |
+| **ChatGPT & Claude Web (mobile / browser)** | Paste your `https://<tunnel>/mcp` URL from `frontrow up --share` as a custom MCP connector |
+| **Editors (optional)** | [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=frontrow&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjg3OTYvbWNwIn0=) · [Add to VS Code](vscode:mcp/install?%7B%22name%22%3A%22frontrow%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22http%3A%2F%2F127.0.0.1%3A8796%2Fmcp%22%7D) |
+
+Once connected, just ask naturally:
+- *"What did they just explain in the last 5 minutes?"* (`frontrow_transcript`)
+- *"Look at the whiteboard photo I just snapped and explain that formula."* (`frontrow_photo`)
+- *"When did we talk about eigenvalue bounds last week?"* (`frontrow_search`)
+
+---
+
+## Key Capabilities
 
 - **Dual-channel ears (Zero meeting bots):**
   - **Phone / Browser PWA (`/`):** Live microphone streaming + scratchpad bullets + **Snap board** camera upload (client-resized 1600 px JPEG).
@@ -67,8 +86,8 @@ flowchart LR
         MCP["Built-in HTTP MCP (/mcp) + Discovery Card"]
     end
 
-    MCP -->|Streamable HTTP| Remote["Claude Code HTTP / Cursor / Connectors"]
-    Server -->|HTTP| Bridge["frontrow-mcp (stdio)"] --> LocalAgents["Claude Code / OpenCode / Desktop"]
+    MCP -->|Streamable HTTP| Remote["ChatGPT / Claude Web / Claude Code HTTP"]
+    Server -->|HTTP| Bridge["frontrow-mcp (stdio)"] --> Harnesses["Claude Code / OpenCode / Codex / Antigravity"]
 ```
 
 ---
