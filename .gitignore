@@ -12,3 +12,4 @@ data/
 models/
 .DS_Store
 .pytest_cache/
+native/mac-audio-tap/frontrow-audio-tap

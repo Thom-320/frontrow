@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install optional screen extra (Pillow)
+        run: python -m pip install pillow
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke test stdio MCP
+        run: |
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | python -m frontrow.mcp_stdio
+
+  macos-audio-tap:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ScreenCaptureKit audio tap
+        run: make -C native/mac-audio-tap
+      - name: Verify CLI help
+        run: ./native/mac-audio-tap/frontrow-audio-tap --help

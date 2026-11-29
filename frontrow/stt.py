@@ -19,7 +19,9 @@ import uuid
 import wave
 from pathlib import Path
 
-log = logging.getLogger("live_ears.stt")
+from frontrow import env
+
+log = logging.getLogger("frontrow.stt")
 
 DEFAULT_GLOSSARIES = {
     "linear": "transpose matrix, singular values, eigenvalues, eigenvectors, kernel, image, orthonormal, positive semidefinite, rank, subspace",
@@ -44,7 +46,7 @@ def _norm_key(text: str) -> str:
 
 def load_glossaries(path: str | None = None) -> dict[str, str]:
     table = dict(DEFAULT_GLOSSARIES)
-    target = (path if path is not None else os.environ.get("LIVE_EARS_GLOSSARIES", "")).strip()
+    target = (path if path is not None else env("FRONTROW_GLOSSARIES", "LIVE_EARS_GLOSSARIES")).strip()
     if target and Path(target).is_file():
         try:
             extra = json.loads(Path(target).read_text(encoding="utf-8"))
@@ -53,7 +55,7 @@ def load_glossaries(path: str | None = None) -> dict[str, str]:
                     if isinstance(k, str) and isinstance(v, str) and v.strip():
                         table[_norm_key(k)] = v.strip()
         except (OSError, ValueError):
-            log.warning("could not read LIVE_EARS_GLOSSARIES at %s", target)
+            log.warning("could not read FRONTROW_GLOSSARIES at %s", target)
     return table
 
 
@@ -103,7 +105,7 @@ def pcm_from_wav(body: bytes) -> bytes:
 
 
 def build_groq_multipart(wav_bytes: bytes, prompt: str, model: str, lang: str = "en") -> tuple[bytes, str]:
-    boundary = f"----live-ears-{uuid.uuid4().hex}"
+    boundary = f"----frontrow-{uuid.uuid4().hex}"
     parts: list[bytes] = []
 
     def field(name: str, value: str) -> None:
@@ -130,11 +132,11 @@ def build_groq_multipart(wav_bytes: bytes, prompt: str, model: str, lang: str = 
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
-def _read_secret(env_var: str, file_env_var: str, default_key_name: str) -> str:
+def read_secret(env_var: str, primary_file_var: str, legacy_file_var: str, default_key_name: str) -> str:
     direct = os.environ.get(env_var, "").strip()
     if direct:
         return direct
-    fpath = os.environ.get(file_env_var, "").strip()
+    fpath = env(primary_file_var, legacy_file_var)
     if not fpath:
         return ""
     p = Path(fpath)
@@ -153,7 +155,7 @@ def _read_secret(env_var: str, file_env_var: str, default_key_name: str) -> str:
     return ""
 
 
-def _ws_client_frame(opcode: int, data: bytes) -> bytes:
+def ws_client_frame(opcode: int, data: bytes) -> bytes:
     length = len(data)
     mask = os.urandom(4)
     if length < 126:
@@ -168,7 +170,7 @@ def _ws_client_frame(opcode: int, data: bytes) -> bytes:
     return hdr + mask + masked
 
 
-def _ws_client_read(rfile, sock=None) -> tuple[int, bytes]:
+def ws_client_read(rfile, sock=None) -> tuple[int, bytes]:
     opcode, parts = None, []
     while True:
         hdr = rfile.read(2)
@@ -194,7 +196,7 @@ def _ws_client_read(rfile, sock=None) -> tuple[int, bytes]:
             return 0x8, data
         if op == 0x9:
             if sock is not None:
-                sock.sendall(_ws_client_frame(0xA, data))
+                sock.sendall(ws_client_frame(0xA, data))
             continue
         if op == 0xA:
             continue
@@ -205,23 +207,16 @@ def _ws_client_read(rfile, sock=None) -> tuple[int, bytes]:
             return opcode or 0x1, b"".join(parts)
 
 
-def soniox_text_from_events(events: list[dict]) -> str:
-    final_tokens: list[dict] = []
-    for ev in events:
-        if ev.get("error_code") or ev.get("error_message"):
-            raise RuntimeError(f"soniox error: {ev.get('error_message') or ev.get('error_code')}")
-        for tok in ev.get("tokens") or []:
-            if isinstance(tok, dict) and tok.get("is_final", True):
-                final_tokens.append(tok)
-    if not final_tokens:
+def soniox_text_from_tokens(tokens: list[dict]) -> str:
+    if not tokens:
         return ""
-    speakers = {tok.get("speaker") for tok in final_tokens if tok.get("speaker") is not None}
+    speakers = {tok.get("speaker") for tok in tokens if tok.get("speaker") is not None}
     multi = len(speakers) > 1
     parts: list[str] = []
     current_spk = None
-    for tok in final_tokens:
+    for tok in tokens:
         txt = str(tok.get("text") or "")
-        if not txt:
+        if not txt or txt == "<end>":
             continue
         spk = tok.get("speaker")
         if multi and spk is not None and spk != current_spk:
@@ -233,23 +228,34 @@ def soniox_text_from_events(events: list[dict]) -> str:
     return "".join(parts).strip()
 
 
+def soniox_text_from_events(events: list[dict]) -> str:
+    final_tokens: list[dict] = []
+    for ev in events:
+        if ev.get("error_code") or ev.get("error_message"):
+            raise RuntimeError(f"soniox error: {ev.get('error_message') or ev.get('error_code')}")
+        for tok in ev.get("tokens") or []:
+            if isinstance(tok, dict) and tok.get("is_final", True):
+                final_tokens.append(tok)
+    return soniox_text_from_tokens(final_tokens)
+
+
 class Transcriber:
     """Background chunk worker; audio lives strictly in RAM and never touches disk."""
 
     def __init__(self, store, stream_manager=None, backend: str | None = None, lang: str | None = None):
         self.store = store
         self.stream_manager = stream_manager
-        chosen = (backend or os.environ.get("LIVE_EARS_STT", "local")).strip().lower()
+        chosen = (backend or env("FRONTROW_STT", "LIVE_EARS_STT", "local")).strip().lower()
         self.backend = "local" if chosen in ("", "whisper", "local") else chosen
-        self.lang = (lang or os.environ.get("LIVE_EARS_LANG", "en")).strip() or "en"
-        self.model_name = os.environ.get("LIVE_EARS_WHISPER_MODEL", "small")
-        self.threads = int(os.environ.get("LIVE_EARS_THREADS", "4"))
-        self.unload_after_s = int(os.environ.get("LIVE_EARS_UNLOAD_AFTER_S", "1200"))
-        self.groq_url = os.environ.get("LIVE_EARS_GROQ_URL", "https://api.groq.com/openai/v1/audio/transcriptions")
-        self.groq_model = os.environ.get("LIVE_EARS_GROQ_MODEL", "whisper-large-v3-turbo")
-        self.soniox_host = os.environ.get("LIVE_EARS_SONIOX_HOST", "stt-rt.soniox.com")
-        self.soniox_path = os.environ.get("LIVE_EARS_SONIOX_PATH", "/transcribe-websocket")
-        self.soniox_model = os.environ.get("LIVE_EARS_SONIOX_MODEL", "stt-rt-v6")
+        self.lang = (lang or env("FRONTROW_LANG", "LIVE_EARS_LANG", "en")).strip() or "en"
+        self.model_name = env("FRONTROW_WHISPER_MODEL", "LIVE_EARS_WHISPER_MODEL", "small")
+        self.threads = int(env("FRONTROW_THREADS", "LIVE_EARS_THREADS", "4"))
+        self.unload_after_s = int(env("FRONTROW_UNLOAD_AFTER_S", "LIVE_EARS_UNLOAD_AFTER_S", "1200"))
+        self.groq_url = env("FRONTROW_GROQ_URL", "LIVE_EARS_GROQ_URL", "https://api.groq.com/openai/v1/audio/transcriptions")
+        self.groq_model = env("FRONTROW_GROQ_MODEL", "LIVE_EARS_GROQ_MODEL", "whisper-large-v3-turbo")
+        self.soniox_host = env("FRONTROW_SONIOX_HOST", "LIVE_EARS_SONIOX_HOST", "stt-rt.soniox.com")
+        self.soniox_path = env("FRONTROW_SONIOX_PATH", "LIVE_EARS_SONIOX_PATH", "/transcribe-websocket")
+        self.soniox_model = env("FRONTROW_SONIOX_MODEL", "LIVE_EARS_SONIOX_MODEL", "stt-rt-v6")
 
         self.queue: queue.Queue = queue.Queue()
         self.model = None
@@ -332,7 +338,7 @@ class Transcriber:
 
     def _groq(self, ident: str, start: float, pcm: bytes, arrived: float,
               fallback: dict | None, speaker: str | None = None) -> None:
-        key = _read_secret("GROQ_API_KEY", "LIVE_EARS_GROQ_KEY_FILE", "GROQ_API_KEY")
+        key = read_secret("GROQ_API_KEY", "FRONTROW_GROQ_KEY_FILE", "LIVE_EARS_GROQ_KEY_FILE", "GROQ_API_KEY")
         if not key:
             raise RuntimeError("GROQ_API_KEY not configured")
         meta = self.store.meta(ident)
@@ -342,7 +348,7 @@ class Transcriber:
         req = urllib.request.Request(
             self.groq_url,
             data=body,
-            headers={"Authorization": f"Bearer {key}", "Content-Type": ctype, "User-Agent": "live-ears-mcp/0.1"},
+            headers={"Authorization": f"Bearer {key}", "Content-Type": ctype, "User-Agent": "frontrow/0.2"},
             method="POST",
         )
         t0 = time.time()
@@ -372,14 +378,14 @@ class Transcriber:
 
     def _soniox(self, ident: str, start: float, pcm: bytes, arrived: float,
                 fallback: dict | None, speaker: str | None = None) -> None:
-        key = _read_secret("SONIOX_API_KEY", "LIVE_EARS_SONIOX_ENV_FILE", "SONIOX_API_KEY")
+        key = read_secret("SONIOX_API_KEY", "FRONTROW_SONIOX_ENV_FILE", "LIVE_EARS_SONIOX_ENV_FILE", "SONIOX_API_KEY")
         if not key:
             raise RuntimeError("SONIOX_API_KEY not configured")
         meta = self.store.meta(ident)
         prev = self.store.phrases(ident)[-3:]
         context = build_prompt(meta["title"], prev)
         terms = [t.strip() for t in re.split(r"[,;]", glossary_for(meta["title"])) if t.strip()][:100]
-        langs = [x.strip() for x in os.environ.get("LIVE_EARS_SONIOX_LANGS", "en,es").split(",") if x.strip()]
+        langs = [x.strip() for x in env("FRONTROW_SONIOX_LANGS", "LIVE_EARS_SONIOX_LANGS", "en,es").split(",") if x.strip()]
         cfg: dict[str, object] = {
             "api_key": key,
             "model": self.soniox_model,
@@ -417,15 +423,15 @@ class Transcriber:
                 raise RuntimeError(f"soniox handshake failed: {status}")
             while rfile.readline().strip():
                 pass
-            sock.sendall(_ws_client_frame(0x1, json.dumps(cfg).encode("utf-8")))
+            sock.sendall(ws_client_frame(0x1, json.dumps(cfg).encode("utf-8")))
             for pos in range(0, len(pcm), 32768):
-                sock.sendall(_ws_client_frame(0x2, pcm[pos:pos + 32768]))
-            sock.sendall(_ws_client_frame(0x1, b""))
+                sock.sendall(ws_client_frame(0x2, pcm[pos:pos + 32768]))
+            sock.sendall(ws_client_frame(0x1, b""))
 
             events: list[dict] = []
             while True:
                 try:
-                    op, payload = _ws_client_read(rfile, sock=sock)
+                    op, payload = ws_client_read(rfile, sock=sock)
                 except EOFError:
                     break
                 if op == 0x8:

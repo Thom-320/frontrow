@@ -1,16 +1,55 @@
-# Live Ears & Eyes MCP (`live-ears-mcp`)
+# Frontrow
 
-Give **all your AI agents** (Claude Code, Claude Web, ChatGPT, Cursor, OpenCode, Codex) **live ears and eyes** via MCP — with **zero meeting bots**, **zero external Python runtime dependencies** for the core server, and audio that **never touches disk**.
+**Give your AI agents a front-row seat** — live audio, native macOS system capture, privacy-guarded screen & board vision, SQLite FTS5 search, and Granola-style enhanced notes over MCP. Zero meeting bots. Audio never touches disk.
 
-- **Phone PWA (`/`):** Open from iPhone or Android (over localhost, LAN, or Tailscale) to stream live speech + snap board/slide photos directly into the session timeline.
-- **Dual-channel desktop audio (`live-ears-mac-sensor`):** Stream both your microphone (`--speaker me`) and system/Zoom/Meet audio (`--speaker remote`) simultaneously into one unified transcript.
-- **Two-tier latency:** Optional **0.5 s provisional text** over WebSocket (Vosk) upgraded in ~4–6 s by **firm STT**:
-  - **Local (`faster-whisper`)** — \$0, private CPU inference
-  - **Groq (`whisper-large-v3-turbo`)** — ~\$0.04/hr
-  - **Soniox (`stt-rt-v6`)** — ~\$0.12/hr with automatic speaker diarization (`[S1]` / `[S2]`)
-- **Dual MCP transports out of the box:**
-  - **Stdio (`live-ears-mcp`)** for local CLI/IDE agents (Claude Code, Cursor, OpenCode, Claude Desktop)
-  - **Built-in Streamable HTTP (`POST /mcp`)** with Bearer token auth for remote/mobile/web connectors
+![Frontrow Demo](assets/demo.gif)
+
+---
+
+## Paste This Into Your Agent (10-Second Setup)
+
+Copy and paste this into **Claude Code**, **Cursor**, **OpenCode**, **Codex**, or **Antigravity**:
+
+```text
+Read https://raw.githubusercontent.com/Thom-320/frontrow/main/INSTALL.md
+and install Frontrow on this machine, register its MCP server in my client, and verify frontrow_transcript.
+```
+
+---
+
+## One-Click IDE & Terminal Connect
+
+- **Claude Code (HTTP Streamable):**
+  ```bash
+  claude mcp add frontrow --transport http http://127.0.0.1:8796/mcp
+  ```
+- **Cursor:** [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=frontrow&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjg3OTYvbWNwIn0=) (`http://127.0.0.1:8796/mcp`)
+- **VS Code:** [Add to VS Code](vscode:mcp/install?%7B%22name%22%3A%22frontrow%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22http%3A%2F%2F127.0.0.1%3A8796%2Fmcp%22%7D)
+- **Terminal + Phone QR Quickstart (zero config):**
+  ```bash
+  pip install git+https://github.com/Thom-320/frontrow.git
+  frontrow up --share
+  ```
+  `frontrow up --share` generates a token automatically, spins up a Cloudflare Quick Tunnel (if `cloudflared` is installed), and prints an iPhone-ready link + QR code.
+
+---
+
+## What Frontrow Does
+
+- **Dual-channel ears (Zero meeting bots):**
+  - **Phone / Browser PWA (`/`):** Live microphone streaming + scratchpad bullets + **Snap board** camera upload (client-resized 1600 px JPEG).
+  - **Native macOS Audio Tap (`frontrow-audio-tap` + `frontrow mac --dual`):** Built on Apple `ScreenCaptureKit` — captures Zoom/Meet/Teams system audio (`Remote`) alongside your mic (`You`) in separate channels with **zero virtual audio drivers**.
+- **Two-tier streaming latency:**
+  - **Direct Soniox WebSocket (`FRONTROW_STT=soniox`):** Real-time < 0.4 s streaming with endpoint detection and automatic speaker diarization (`[S1]` / `[S2]`).
+  - **Local / Groq + optional Vosk:** \$0 offline CPU `faster-whisper` or ~\$0.04/hr Groq `whisper-large-v3-turbo` with automatic fallback + domain glossary prompt injection (`FRONTROW_GLOSSARIES`).
+- **Vision (`frontrow screen` + Phone Camera):**
+  - Passive macOS `screen-eye` captures slide/screen changes using perceptual 16×16 visual diff (`threshold=0.08`) while **automatically pausing** on password managers (`1Password`, `Bitwarden`, `Apple Passwords`, `Keychain`) and login/2FA titles.
+- **Granola-style Scratchpad & 1-Click Summary:**
+  - Jot rough bullets during a lecture or meeting (`notes.md`) and hit **Summarize** (`POST /api/sessions/<id>/summary` or `frontrow summarize`) to merge your bullets, timestamped transcript, and captured snapshots via Groq, OpenAI, or Ollama.
+- **Historical Search (`frontrow_search`):**
+  - Incremental **SQLite FTS5** BM25 index (`<data>/search.db`) exposed directly to agents and CLI (`frontrow search "eigenvalues"`).
+- **Zero-config Discovery:**
+  - Built-in Streamable HTTP `/mcp` (`Bearer` token or Tailscale identity), `/.well-known/mcp/server-card.json`, `/llms.txt`, and zero-dependency stdio bridge (`frontrow-mcp`).
 
 ---
 
@@ -18,137 +57,75 @@ Give **all your AI agents** (Claude Code, Claude Web, ChatGPT, Cursor, OpenCode,
 
 ```mermaid
 flowchart LR
-    Phone["Phone / Browser PWA<br/>Mic + Board Camera"] -->|WS PCM16 / POST JPEG| Server
-    Mac["Desktop Audio Sensor<br/>Mic (me) + System Audio (remote)"] -->|POST WAV chunks| Server
-    Custom["Custom Sensors<br/>POST /api/sessions/&lt;id&gt;/phrases"] --> Server
+    Phone["Phone PWA<br/>Mic + Board Camera + Scratchpad"] -->|WS PCM16 / POST JPEG / Notes| Server
+    MacAudio["macOS Dual Audio Sensor<br/>Mic (You) + ScreenCaptureKit Tap (Remote)"] -->|POST WAV chunks| Server
+    ScreenEye["Privacy-Guarded Screen Eye<br/>Perceptual Diff & Denylist"] -->|POST JPEG on slide change| Server
 
-    subgraph Server["live-ears-server (RAM audio queue, text+JPEG store)"]
-        STT["Pluggable STT<br/>Local Whisper | Groq | Soniox"]
-        Store["Session Store<br/>phrases.jsonl + provisional.json + photos/"]
-        MCP["Built-in HTTP MCP (/mcp)<br/>live_transcript + live_photo"]
+    subgraph Server["frontrow-server (RAM audio queue, no raw audio on disk)"]
+        Live["Real-Time STT<br/>Direct Soniox (<0.4s) | Vosk + Groq/Whisper"]
+        Store["Store & Index<br/>phrases.jsonl + notes.md + photos/ + FTS5"]
+        MCP["Built-in HTTP MCP (/mcp) + Discovery Card"]
     end
 
-    MCP -->|Streamable HTTP| Remote["ChatGPT / Claude Web"]
-    Server -->|HTTP| Bridge["live-ears-mcp (stdio)"] --> LocalAgents["Claude Code / Cursor / OpenCode"]
+    MCP -->|Streamable HTTP| Remote["Claude Code HTTP / Cursor / Connectors"]
+    Server -->|HTTP| Bridge["frontrow-mcp (stdio)"] --> LocalAgents["Claude Code / OpenCode / Desktop"]
 ```
 
 ---
 
-## 30-Second Quickstart
+## MCP Tools Exposed
 
-### Option A: Pure Python (zero external deps with Groq or Soniox)
+| Tool | Read-Only | Description |
+|---|---|---|
+| `frontrow_transcript(minutes=10, session=None)` | Yes | Live provisional + firm transcript, speaker tags, and user scratchpad bullets |
+| `frontrow_photo(photo=None, session=None, window_s=90)` | Yes | Latest/named board or screen JPEG (`image/jpeg`) + ±90 s spoken transcript around it |
+| `frontrow_search(query, session=None, limit=15)` | Yes | Full-text BM25 search across all past and current sessions via SQLite FTS5 |
+
+All tool outputs sanitize invisible Unicode/control characters and wrap transcript text inside per-call randomized `<live_transcript id="...">` fences with `provenance.untrusted_content = true`.
+
+---
+
+## Native macOS Audio & Screen Sensors
+
+### 1. Build the Zero-Driver `ScreenCaptureKit` Tap (macOS 14.2+)
 
 ```bash
-git clone https://github.com/Thom-320/live-ears-mcp.git
-cd live-ears-mcp
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
+make -C native/mac-audio-tap
 
-# Run locally with Groq (~$0.04/hr), or install `pip install -e ".[local]"` for $0 faster-whisper
-export LIVE_EARS_STT=groq
-export GROQ_API_KEY=your_key_here
-live-ears-server
+# Capture mic (You) + Zoom/Meet system audio (Remote) together:
+frontrow mac --dual --title "Design Review"
+
+# Or tap a single app only:
+./native/mac-audio-tap/frontrow-audio-tap --list-apps
+frontrow mac --tap --app "Google Chrome" --speaker remote
 ```
 
-Open `http://127.0.0.1:8796/` in your browser, click **Start recording**, and use the camera button (**Snap board / slide**) at any time.
-
-### Option B: Docker Compose (with local `faster-whisper`)
+### 2. Privacy-Guarded Passive Screen Sensor
 
 ```bash
-cp .env.example .env
-# Edit LIVE_EARS_TOKEN in .env
-docker compose up -d
+pip install -e ".[screen]"
+frontrow screen --interval 5 --threshold 0.08
 ```
+
+Skips capture automatically whenever `1Password`, `Bitwarden`, `Apple Passwords`, `Keychain Access`, `KeePassXC`, or window titles containing `login`, `password`, `2fa`, `oauth`, or `incognito` are in focus.
 
 ---
 
-## Connect Your Agents
+## iOS Background Recording
 
-### 1. Claude Code / Cursor / OpenCode (stdio MCP)
-
-Add to `.mcp.json` or `~/.claude.json`:
-
-```json
-{
-  "mcpServers": {
-    "live-ears": {
-      "command": "/path/to/live-ears-mcp/.venv/bin/live-ears-mcp",
-      "env": {
-        "LIVE_EARS_URL": "http://127.0.0.1:8796",
-        "LIVE_EARS_TOKEN": ""
-      }
-    }
-  }
-}
-```
-
-### 2. Streamable HTTP MCP (`/mcp`)
-
-Point any HTTP-capable MCP client at `http://<your-host>:8796/mcp` with header:
-
-```text
-Authorization: Bearer <LIVE_EARS_TOKEN>
-```
-
-Exposes two read-only tools:
-- `live_transcript(minutes=10, session=None)` — returns live provisional + firm transcript lines with speaker tags and timestamps.
-- `live_photo(photo=None, session=None, window_s=90)` — returns the latest (or named) board/slide JPEG as an MCP `image` block alongside `±window_s` seconds of spoken transcript around when the photo was taken.
+Safari suspends `AudioContext` when the screen locks. See [`ios/README.md`](ios/README.md) for:
+- The PWA **Keep-alive audio** toggle, and
+- [`ios/FrontrowRecorder.swift`](ios/FrontrowRecorder.swift): a minimal `AVAudioSession` background-audio Xcode template + Lock-Screen Action Button Shortcut for snapping board photos.
 
 ---
 
-## Multi-Channel Desktop Audio (Meetings without Bots)
+## STT Backends & Costs
 
-On macOS with `ffmpeg` installed (and a virtual loopback device such as BlackHole or Microsoft Teams Audio for remote participants):
-
-```bash
-# List audio devices
-live-ears-mac-sensor --list
-
-# Stream your own mic tagged as (You)
-live-ears-mac-sensor --device "MacBook Pro Microphone" --speaker me --title "1:1 Sync"
-
-# In a second terminal, join the same active session with remote audio tagged as (Remote)
-live-ears-mac-sensor --device "Microsoft Teams Audio" --speaker remote
-```
-
----
-
-## Pluggable STT Backends & Domain Glossaries
-
-| Backend (`LIVE_EARS_STT`) | Cost | Latency | Notes |
+| `FRONTROW_STT` | Approx. Cost | Real-Time Path | Notes |
 |---|---|---|---|
-| `local` (`faster-whisper`) | \$0 | ~2–5 s after pause | CPU `int8`, automatic idle unload |
-| `groq` (`whisper-large-v3-turbo`) | ~\$0.04 / hr | ~0.5–1.5 s after pause | Falls back to `local` on error |
-| `soniox` (`stt-rt-v6`) | ~\$0.12 / hr | ~1 s after pause | Native speaker diarization `[S1]` / `[S2]` |
-
-Boost technical accuracy for lectures or meetings by setting `LIVE_EARS_GLOSSARIES=/path/to/glossaries.json`:
-
-```json
-{
-  "robotics": "kinematics, Jacobian, quaternion, PID controller, Kalman filter, SLAM",
-  "distributed": "Raft, Paxos, quorum, vector clock, idempotency, backpressure"
-}
-```
-
-When a session title matches a key, those terms are automatically injected as decoder context (`initial_prompt` / Soniox `context.terms`).
-
----
-
-## Extensible Sensor Protocol
-
-Any external device or script can feed a session over HTTP:
-- `POST /api/sessions` → `{"title": "..."}`
-- `POST /api/sessions/<id>/audio?speaker=<tag>` (WAV mono 16-bit 16 kHz, `X-Start-Ms: <epoch_ms>`)
-- `POST /api/sessions/<id>/photo` (`image/jpeg`, optional `X-Note: ...`)
-- `POST /api/sessions/<id>/phrases` (`{"phrases": [{"t": epoch_s, "f": epoch_s, "x": "text", "h": "tag"}]}`)
-
----
-
-## Security & Privacy
-
-- **Audio never touches disk:** PCM buffers live in memory only while queued for transcription and are immediately discarded.
-- **Prompt-injection defense:** Transcripts and photos are treated as untrusted data. All MCP outputs normalize/strip invisible control characters and wrap text inside per-call randomized `<live_transcript id="<hex>">` fences with `provenance.untrusted_content = true`.
-- **Fail-closed remote binding:** Refuses to bind non-loopback interfaces (`0.0.0.0`) unless `LIVE_EARS_TOKEN` or `LIVE_EARS_TAILSCALE_USERS` is configured.
+| `local` (`faster-whisper`) | \$0 | Optional Vosk (~0.5 s) + Whisper (~2–4 s) | Private CPU `int8`, auto-unloads when idle |
+| `groq` (`whisper-large-v3-turbo`) | ~\$0.04 / hr | Optional Vosk + Groq (~0.8 s) | Automatic fallback to `local` |
+| `soniox` (`stt-rt-v6`) | ~\$0.12 / hr | Direct TLS WebSocket (<0.4 s) | Native endpoint detection & speaker diarization `[S1]`/`[S2]` |
 
 ---
 

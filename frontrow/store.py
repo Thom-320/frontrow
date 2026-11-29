@@ -1,11 +1,13 @@
-"""Session store: one folder per recording session, append-only JSONL of phrases + JPEG photos.
+"""Session store: one folder per recording session, append-only JSONL of phrases, photos & notes.
 
 Layout (owned by the service user, mode 700):
 
     <root>/<id>/meta.json         {"id", "title", "started_at", "ended_at", "tz"}
     <root>/<id>/phrases.jsonl     {"t": start epoch s, "f": end epoch s, "x": text, "m": source, ...}
     <root>/<id>/provisional.json  {"updated_at": epoch s, "phrases": [...]}
-    <root>/<id>/photos/*.jpg      captured board/slide snapshots
+    <root>/<id>/notes.md          user scratchpad bullets (Granola-style anchor)
+    <root>/<id>/summary.md        generated enhanced meeting/lecture notes
+    <root>/<id>/photos/*.jpg      captured board/slide/screen snapshots
 """
 from __future__ import annotations
 
@@ -22,9 +24,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from frontrow import env
+
 ID_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}(?:[0-9]{2})?_[a-z0-9-]{0,48}$")
 PHOTO_RE = re.compile(r"^p_[0-9]{6}_[0-9]{3}(?:_[0-9]+)?\.jpg$")
 MAX_PHOTO_BYTES = 4 * 1024 * 1024
+MAX_NOTES_BYTES = 100 * 1024
 INACTIVE_S = 3 * 3600
 PROVISIONAL_S = 90
 MAX_TITLE = 80
@@ -59,7 +64,7 @@ _lock = threading.Lock()
 
 
 def get_tz():
-    name = (os.environ.get("LIVE_EARS_TZ") or os.environ.get("TZ") or "").strip()
+    name = env("FRONTROW_TZ", "LIVE_EARS_TZ") or env("TZ")
     if name:
         try:
             return ZoneInfo(name)
@@ -195,6 +200,37 @@ class SessionStore:
                 handle.write("\n".join(rows) + "\n")
         return len(rows)
 
+    def _write_md(self, ident: str, filename: str, markdown: str) -> dict:
+        encoded = str(markdown or "").encode("utf-8")
+        if len(encoded) > MAX_NOTES_BYTES:
+            raise ValueError("markdown exceeds 100 KB limit")
+        with _lock:
+            self.meta(ident)
+            dest = self.root / ident / filename
+            dest.write_bytes(encoded)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+        return {"bytes": len(encoded), "updated_at": round(time.time(), 2)}
+
+    def _read_md(self, ident: str, filename: str) -> str:
+        self.meta(ident)
+        path = self.root / ident / filename
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    def save_notes(self, ident: str, markdown: str) -> dict:
+        return self._write_md(ident, "notes.md", markdown)
+
+    def read_notes(self, ident: str) -> str:
+        return self._read_md(ident, "notes.md")
+
+    def save_summary(self, ident: str, markdown: str) -> dict:
+        return self._write_md(ident, "summary.md", markdown)
+
+    def read_summary(self, ident: str) -> str:
+        return self._read_md(ident, "summary.md")
+
     def save_photo(self, ident: str, jpeg_bytes: bytes, note: str = "", now: float | None = None) -> dict:
         if not isinstance(jpeg_bytes, (bytes, bytearray)) or len(jpeg_bytes) < 100 or len(jpeg_bytes) > MAX_PHOTO_BYTES:
             raise ValueError("photo size out of bounds")
@@ -307,7 +343,7 @@ class SessionStore:
     @staticmethod
     def _last_activity(folder: Path) -> float:
         marks = [folder.stat().st_mtime]
-        for name in ("meta.json", "phrases.jsonl"):
+        for name in ("meta.json", "phrases.jsonl", "notes.md", "summary.md"):
             try:
                 marks.append((folder / name).stat().st_mtime)
             except OSError:
@@ -390,11 +426,13 @@ class SessionStore:
         cutoff = ref - minutes_f * 60 if since is None else finite_float(since)
         chosen = [f for f in all_phrases if f.get("f", f.get("t", 0)) >= cutoff]
         prov = self.provisional(meta["id"], now) if live else []
+        notes = self.read_notes(meta["id"]).strip()
         return {
             "session": {**meta, "active": live, "last_phrase": last_end, "phrases_total": len(all_phrases)},
             "since": cutoff,
             "phrases": chosen,
             "provisional": prov,
+            "notes": notes,
         }
 
 
@@ -414,18 +452,23 @@ def format_tail(tail: dict, now: float | None = None, fenced: bool = False) -> s
         f"Session: {header_title} · started {started:%Y-%m-%d %H:%M} · {status} · "
         f"{len(tail['phrases'])} of {meta['phrases_total']} phrases since {format_time(tail['since'])}"
     )
+    sections: list[str] = []
+    notes = str(tail.get("notes") or "").strip()
+    if notes:
+        sections.append("-- user scratchpad notes --\n" + clean_untrusted(notes, 4000))
     lines = [
         f"[{format_time(f['t'])}] {speaker_prefix(f)}{clean_untrusted(str(f.get('x', '')), 4000)}"
         for f in tail["phrases"]
     ]
-    body = "\n".join(lines) if lines else "(no phrases in this window)"
+    sections.append("\n".join(lines) if lines else "(no phrases in this window)")
     prov = tail.get("provisional") or []
     if prov:
         prov_lines = "\n".join(
             f"~[{format_time(p['t'])}] {speaker_prefix(p)}{clean_untrusted(str(p.get('x', '')), 2000)}"
             for p in prov
         )
-        body += "\n-- provisional (spoken seconds ago; fast ASR, refined in ~4 s) --\n" + prov_lines
+        sections.append("-- provisional (spoken seconds ago; fast ASR, refined shortly) --\n" + prov_lines)
+    body = "\n".join(sections)
     if len(body) > MAX_CHARS:
         body = "…" + body[-MAX_CHARS:]
     if fenced:

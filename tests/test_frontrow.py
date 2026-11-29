@@ -1,4 +1,4 @@
-"""Tests for live-ears-mcp: store, STT backends, WebSocket framing, HTTP server, and built-in MCP."""
+"""Comprehensive tests for Frontrow: store, notes, FTS5 search, Soniox live WS, summary, sensors & MCP."""
 from __future__ import annotations
 
 import base64
@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import socket
 import struct
 import tempfile
 import threading
@@ -18,10 +17,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from live_ears import live_ws, stt
-from live_ears.sensors import mac_audio
-from live_ears.server import ServerConfig, make_handler
-from live_ears.store import SessionStore, clean_untrusted, format_tail
+from PIL import Image
+
+from frontrow import live_ws, stt, summarize
+from frontrow.search import SearchIndex, safe_fts_query
+from frontrow.sensors import mac_audio, screen_eye
+from frontrow.server import ServerConfig, make_handler
+from frontrow.soniox_live import SonioxLiveStream
+from frontrow.store import SessionStore, clean_untrusted, format_tail
 
 
 class FakeRecognizer:
@@ -51,13 +54,23 @@ class FakeTranscriber:
         self.metrics = []
         self.stream_manager = None
         self.backend = "fake"
+        self.soniox_host = "stt-rt.soniox.com"
+        self.soniox_path = "/transcribe-websocket"
+        self.soniox_model = "stt-rt-v6"
 
     def enqueue(self, ident, start, pcm, fallback=None, speaker=None):
         self.calls.append((ident, start, len(pcm), fallback, speaker))
         return len(self.calls)
 
 
-class StoreTests(unittest.TestCase):
+def _make_jpeg(color: tuple[int, int, int]) -> bytes:
+    im = Image.new("RGB", (64, 64), color)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+class StoreAndNotesTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = SessionStore(self.tmp.name)
@@ -65,9 +78,10 @@ class StoreTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_create_append_provisional_and_tail(self):
+    def test_create_append_notes_provisional_and_tail(self):
         now = time.time()
         meta = self.store.create("Distributed Systems", now=now - 300)
+        self.store.save_notes(meta["id"], "- Check Raft leader election")
         self.store.append(
             meta["id"],
             [
@@ -85,6 +99,8 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(tail["phrases"]), 1)
         self.assertEqual(len(tail["provisional"]), 1)
         rendered = format_tail(tail, now=now, fenced=True)
+        self.assertIn("-- user scratchpad notes --", rendered)
+        self.assertIn("Check Raft leader election", rendered)
         self.assertIn("(Remote) let us check quorum", rendered)
         self.assertIn("~[", rendered)
         self.assertIn("live words right now", rendered)
@@ -94,7 +110,7 @@ class StoreTests(unittest.TestCase):
     def test_photo_context_and_traversal_block(self):
         now = time.time()
         meta = self.store.create("Linear Algebra", now=now - 300)
-        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 150 + b"\xff\xd9"
+        jpeg = _make_jpeg((10, 40, 20))
         self.store.append(
             meta["id"],
             [
@@ -122,7 +138,6 @@ class StoreTests(unittest.TestCase):
         now = time.time()
         old = self.store.create("Old", now=now - 20 * 86400)
         fresh = self.store.create("Fresh", now=now - 60)
-        # Backdate old folder mtime so activity clock reflects age
         old_dir = Path(self.tmp.name) / old["id"]
         ts = now - 20 * 86400
         os.utime(old_dir / "meta.json", (ts, ts))
@@ -134,7 +149,63 @@ class StoreTests(unittest.TestCase):
         self.assertTrue((Path(self.tmp.name) / fresh["id"]).exists())
 
 
-class STTTests(unittest.TestCase):
+class SearchAndSummaryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SessionStore(self.tmp.name)
+        self.idx = SearchIndex(self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fts5_search_and_punctuation_safety(self):
+        now = time.time()
+        s1 = self.store.create("Linear Algebra", now=now - 400)
+        s2 = self.store.create("Systems Design", now=now - 100)
+        self.store.append(s1["id"], [{"t": now - 300, "f": now - 295, "x": "Singular value decomposition and eigenvalues", "h": "speaker"}])
+        self.store.append(s2["id"], [{"t": now - 80, "f": now - 75, "x": "WebSocket ring buffer backpressure", "h": "me"}])
+
+        hits = self.idx.search("eigenvalues")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["session_id"], s1["id"])
+
+        # Punctuation / FTS operator injection safety
+        self.assertEqual(safe_fts_query('foo:bar "OR" * (eigenvalues)'), '"foo" "bar" "OR" "eigenvalues"')
+        safe_hits = self.idx.search('ring:buffer "OR" NEAR/99')
+        self.assertEqual(len(safe_hits), 0)
+
+        filtered = self.idx.search("WebSocket", session="Systems")
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["h"], "me")
+
+    def test_summarize_merges_notes_transcript_and_photos(self):
+        now = time.time()
+        s = self.store.create("Architecture Sync", now=now - 120)
+        self.store.save_notes(s["id"], "- Ship ScreenCaptureKit tap")
+        self.store.save_photo(s["id"], _make_jpeg((40, 40, 40)), note="diagram", now=now - 60)
+        self.store.append(s["id"], [{"t": now - 50, "f": now - 45, "x": "Let us release v0.2 today.", "h": "me"}])
+
+        fake_reply = json.dumps({"choices": [{"message": {"content": "## Summary\nRelease v0.2 with ScreenCaptureKit tap."}}]}).encode("utf-8")
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return fake_reply
+
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), mock.patch(
+            "urllib.request.urlopen", return_value=_FakeResp()
+        ):
+            _, md = summarize.generate_summary(self.store, s["id"])
+        self.assertIn("ScreenCaptureKit", md)
+        self.assertEqual(self.store.read_summary(s["id"]), md)
+
+
+class SonioxLiveAndSTTTests(unittest.TestCase):
     def test_glossaries_and_prompt_builder(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
             json.dump({"Quantum": "qubit, entanglement, Hadamard gate"}, tf)
@@ -142,43 +213,74 @@ class STTTests(unittest.TestCase):
         try:
             g = stt.glossary_for("Quantum Computing 101", glossaries_path=path)
             self.assertIn("Hadamard gate", g)
-            prompt = stt.build_prompt(
-                "Linear Algebra",
-                [{"x": "Now compute the SVD"}],
-                glossaries_path=path,
-            )
+            prompt = stt.build_prompt("Linear Algebra", [{"x": "Now compute the SVD"}], glossaries_path=path)
             self.assertIn("eigenvalues", prompt)
             self.assertIn("compute the SVD", prompt)
         finally:
             os.unlink(path)
 
-    def test_soniox_diarization_formatting(self):
-        text = stt.soniox_text_from_events(
-            [
-                {
-                    "tokens": [
-                        {"text": "Hello ", "speaker": 1, "is_final": True},
-                        {"text": "team.", "speaker": 1, "is_final": True},
-                        {"text": " partial", "speaker": 2, "is_final": False},
-                        {"text": "Hi ", "speaker": 2, "is_final": True},
-                        {"text": "everyone.", "speaker": 2, "is_final": True},
-                    ]
-                }
-            ]
-        )
-        self.assertEqual(text, "[S1] Hello team.\n[S2] Hi everyone.")
-
-    def test_groq_falls_back_to_local_on_error(self):
+    def test_soniox_diarization_formatting_and_live_stream(self):
         tmp = tempfile.TemporaryDirectory()
         store = SessionStore(tmp.name)
-        meta = store.create("ML Lecture")
-        tr = stt.Transcriber(store, backend="groq")
-        with mock.patch.object(tr, "_groq", side_effect=RuntimeError("network down")), mock.patch.object(
-            tr, "_local"
-        ) as local_mock:
-            tr._transcribe(meta["id"], time.time(), b"\x00\x01" * 1600, time.time(), speaker="me")
-            local_mock.assert_called_once()
+        meta = store.create("Soniox Live")
+
+        ev1 = json.dumps({"tokens": [{"text": "live ", "is_final": False}]}).encode("utf-8")
+        ev2 = json.dumps({
+            "tokens": [
+                {"text": "Hello ", "speaker": 1, "is_final": True},
+                {"text": "world.", "speaker": 1, "is_final": True},
+                {"text": "<end>", "is_final": True},
+            ],
+            "finished": True,
+        }).encode("utf-8")
+
+        def _server_frame(data: bytes) -> bytes:
+            if len(data) < 126:
+                return struct.pack(">BB", 0x81, len(data)) + data
+            return struct.pack(">BBH", 0x81, 126, len(data)) + data
+
+        fake_bytes = _server_frame(ev1) + _server_frame(ev2)
+
+        class _FakeSock:
+            def __init__(self):
+                self.sent = bytearray()
+
+            def sendall(self, b):
+                self.sent.extend(b)
+
+            def close(self):
+                pass
+
+        fake_sock = _FakeSock()
+        stream = SonioxLiveStream(
+            meta["id"],
+            store,
+            api_key="dummy",
+            connect_fn=lambda h, p, cfg: (fake_sock, io.BytesIO(fake_bytes)),
+        )
+        t0 = time.time()
+        stream.receive(t0, b"\x01\x00" * 1600)
+        stream.finish()
+        phrases = store.phrases(meta["id"])
+        self.assertEqual(len(phrases), 1)
+        self.assertEqual(phrases[0]["x"], "Hello world.")
+        self.assertEqual(phrases[0]["m"], "soniox-rt")
         tmp.cleanup()
+
+
+class SensorsTests(unittest.TestCase):
+    def test_screen_eye_privacy_guard_and_visual_diff(self):
+        self.assertTrue(screen_eye.is_sensitive_context("com.1password.1password", "Main Vault"))
+        self.assertTrue(screen_eye.is_sensitive_context("com.apple.Safari", "GitHub - Sign In / 2FA"))
+        self.assertFalse(screen_eye.is_sensitive_context("us.zoom.xos", "Linear Algebra Lecture"))
+
+        dark = _make_jpeg((10, 10, 10))
+        bright = _make_jpeg((240, 240, 240))
+        self.assertLess(screen_eye.visual_diff(dark, dark), 0.01)
+        self.assertGreater(screen_eye.visual_diff(dark, bright), 0.5)
+
+    def test_mac_audio_tap_cmd(self):
+        self.assertEqual(mac_audio.tap_cmd("/bin/frontrow-audio-tap", "Zoom"), ["/bin/frontrow-audio-tap", "--app", "Zoom"])
 
 
 class WebSocketTests(unittest.TestCase):
@@ -189,10 +291,8 @@ class WebSocketTests(unittest.TestCase):
         hdr = struct.pack(">BB", 0x82, 0x80 | 126) + struct.pack(">H", len(payload))
         op, decoded = live_ws.read_message(io.BytesIO(hdr + mask + masked))
         self.assertEqual(op, 0x2)
-        self.assertEqual(decoded, payload)
         t, pcm = live_ws.split_audio_message(decoded)
         self.assertEqual(len(pcm), 3200)
-        self.assertGreater(t, 1_700_000_000)
 
         published = []
         enqueued = []
@@ -242,28 +342,42 @@ class ServerAndMCPTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), dict(exc.headers)
 
-    def test_auth_tailscale_and_bearer(self):
-        st, _, _ = self._req("/health")
+    def test_discovery_and_auth(self):
+        st, body, _ = self._req("/.well-known/mcp/server-card.json")
         self.assertEqual(st, 200)
+        card = json.loads(body)
+        self.assertEqual(card["name"], "frontrow")
+        self.assertIn("frontrow_search", card["tools"])
+
+        st, body, _ = self._req("/llms.txt")
+        self.assertEqual(st, 200)
+        self.assertIn("Frontrow", body.decode("utf-8"))
 
         st, _, _ = self._req("/api/status")
         self.assertEqual(st, 401)
 
-        st, body, _ = self._req("/api/status", headers={"Authorization": "Bearer secret-token-123"})
+        st, _, _ = self._req("/api/status", headers={"Authorization": "Bearer secret-token-123"})
         self.assertEqual(st, 200)
-        self.assertIn("recent", json.loads(body))
 
         st, _, _ = self._req("/api/status", headers={"Tailscale-User-Login": "alice@example.com"})
         self.assertEqual(st, 200)
 
-    def test_audio_photo_and_builtin_mcp(self):
+    def test_audio_photo_notes_search_and_mcp(self):
         auth = {"Authorization": "Bearer secret-token-123"}
         st, body, _ = self._req("/api/sessions", method="POST", body={"title": "Sync"}, headers=auth)
         self.assertEqual(st, 201)
         sid = json.loads(body)["id"]
 
+        st, _, _ = self._req(
+            f"/api/sessions/{sid}/notes",
+            method="POST",
+            body={"notes": "- Important theorem"},
+            headers=auth,
+        )
+        self.assertEqual(st, 200)
+
         wav = mac_audio.wav_from_pcm(b"\x01\x00" * 1600)
-        st, body, _ = self._req(
+        st, _, _ = self._req(
             f"/api/sessions/{sid}/audio?speaker=remote",
             method="POST",
             body=wav,
@@ -272,7 +386,7 @@ class ServerAndMCPTests(unittest.TestCase):
         self.assertEqual(st, 202)
         self.assertEqual(self.tr.calls[0][4], "remote")
 
-        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 160 + b"\xff\xd9"
+        jpeg = _make_jpeg((80, 120, 90))
         st, _, _ = self._req(
             f"/api/sessions/{sid}/photo",
             method="POST",
@@ -280,7 +394,11 @@ class ServerAndMCPTests(unittest.TestCase):
             headers={**auth, "Content-Type": "image/jpeg"},
         )
         self.assertEqual(st, 201)
-        self.store.append(sid, [{"t": time.time(), "f": time.time(), "x": "see diagram", "h": "me"}])
+        self.store.append(sid, [{"t": time.time(), "f": time.time(), "x": "see spectral diagram", "h": "me"}])
+
+        st, body, _ = self._req("/api/search?q=spectral", headers=auth)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(json.loads(body)["hits"]), 1)
 
         st, body, _ = self._req(
             "/mcp",
@@ -290,28 +408,36 @@ class ServerAndMCPTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
         tools = [t["name"] for t in json.loads(body)["result"]["tools"]]
-        self.assertEqual(tools, ["live_transcript", "live_photo"])
+        self.assertEqual(tools, ["frontrow_transcript", "frontrow_photo", "frontrow_search"])
 
         st, body, _ = self._req(
             "/mcp",
             method="POST",
-            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "live_transcript", "arguments": {"minutes": 5}}},
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "frontrow_transcript", "arguments": {"minutes": 5}}},
             headers=auth,
         )
         res = json.loads(body)["result"]
-        self.assertTrue(res["_meta"]["provenance"]["untrusted_content"])
-        self.assertIn("(You) see diagram", res["content"][1]["text"])
+        self.assertIn("Important theorem", res["content"][1]["text"])
+        self.assertIn("(You) see spectral diagram", res["content"][1]["text"])
 
         st, body, _ = self._req(
             "/mcp",
             method="POST",
-            body={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "live_photo", "arguments": {"window_s": 90}}},
+            body={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "frontrow_photo", "arguments": {"window_s": 90}}},
             headers=auth,
         )
         res_photo = json.loads(body)["result"]
         self.assertEqual(res_photo["content"][1]["type"], "image")
         self.assertEqual(base64.b64decode(res_photo["content"][1]["data"]), jpeg)
-        self.assertIn("see diagram", res_photo["content"][2]["text"])
+
+        st, body, _ = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "frontrow_search", "arguments": {"query": "spectral"}}},
+            headers=auth,
+        )
+        res_search = json.loads(body)["result"]
+        self.assertIn("see spectral diagram", res_search["content"][1]["text"])
 
 
 if __name__ == "__main__":

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Live Ears">
+<meta name="apple-mobile-web-app-title" content="Frontrow">
 <meta name="theme-color" content="#14532d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon.svg">
-<title>Live Ears &amp; Eyes</title>
+<title>Frontrow</title>
 <style>
 :root{--bg:#f6f7f5;--fg:#1b1f1c;--muted:#5b635d;--border:#d6dbd5;--card:#fff;
   --green:#15803d;--red:#b91c1c;--warn:#92400e;--warnbg:#fef3c7}
@@ -18,27 +18,31 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 -apple-system,system-ui,sans-serif;
   padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
-main{max-width:640px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+main{max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 h1{font-size:22px;margin:4px 0 0}
-label{font-size:14px;color:var(--muted)}
-input{width:100%;font:inherit;padding:12px;border-radius:12px;border:1px solid var(--border);
+label{font-size:14px;color:var(--muted);display:block;margin-bottom:4px}
+input,textarea{width:100%;font:inherit;padding:11px 12px;border-radius:12px;border:1px solid var(--border);
   background:var(--card);color:var(--fg)}
-button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:18px;width:100%;cursor:pointer}
+textarea{min-height:84px;resize:vertical;font-size:15px}
+button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;width:100%;cursor:pointer}
 #btn-record{background:var(--green);color:#fff;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.25)}
 #btn-record.recording{background:var(--red)}
 #btn-record:active{transform:translateY(2px);box-shadow:0 2px 0 rgba(0,0,0,.25)}
 #btn-resume{background:var(--card);color:var(--fg);border:1px solid var(--border)}
-.actions{display:flex;gap:10px}
-.actions button{padding:12px;font-size:16px;background:var(--card);color:var(--fg);border:1px solid var(--border)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.actions button{flex:1 1 130px;padding:11px;font-size:15px;background:var(--card);color:var(--fg);border:1px solid var(--border)}
 .actions button:disabled{opacity:.45;cursor:default}
-.status{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:14px;color:var(--muted)}
+.toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.toggle input{width:auto;margin:0}
+.status{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:14px;color:var(--muted)}
 .status b{color:var(--fg);font-variant-numeric:tabular-nums}
 #notice{background:var(--warnbg);color:var(--warn);border-radius:12px;padding:10px 12px;font-size:15px}
 #notice:empty{display:none}
-#transcript{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px;
-  min-height:160px;max-height:50vh;overflow-y:auto;font-size:16px}
+#transcript,#summary-box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px;
+  min-height:140px;max-height:46vh;overflow-y:auto;font-size:16px}
 #transcript p{margin:0 0 8px}#transcript p.provisional{color:var(--muted);font-style:italic}
 #transcript p:empty{display:none}#transcript time{color:var(--muted);font-size:13px;margin-right:6px;font-variant-numeric:tabular-nums}
+#summary-text{white-space:pre-wrap;font-size:14px;margin:0;font-family:ui-monospace,SFMono-Regular,monospace}
 .meter{height:8px;border-radius:4px;background:var(--border);overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--green);transition:width .1s}
 [hidden]{display:none!important}
@@ -46,7 +50,7 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:18px;wid
 </head>
 <body>
 <main>
-  <h1>Live Ears &amp; Eyes</h1>
+  <h1>Frontrow</h1>
   <div>
     <label for="title">Session title (blank = date &amp; time)</label>
     <input id="title" list="recent-titles" autocomplete="off" placeholder="Systems architecture lecture">
@@ -55,9 +59,11 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:18px;wid
   <button id="btn-record" type="button">Start recording</button>
   <button id="btn-resume" type="button" hidden></button>
   <div class="actions">
-    <button id="btn-photo" type="button" disabled>Snap board / slide</button>
+    <button id="btn-photo" type="button" disabled>Snap board</button>
     <button id="btn-copy" type="button">Copy transcript</button>
+    <button id="btn-summary" type="button" disabled>Summarize</button>
   </div>
+  <label class="toggle"><input id="chk-keepalive" type="checkbox" checked> Keep-alive audio (helps mobile Safari resist background pause)</label>
   <input id="camera" type="file" accept="image/*" capture="environment" hidden>
   <div class="meter" aria-hidden="true"><i id="level"></i></div>
   <div class="status">
@@ -68,31 +74,56 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:18px;wid
     <span>Latency <b id="lag">—</b></span>
   </div>
   <div id="notice" role="status"></div>
+  <div>
+    <label for="notes">Scratchpad bullets (Granola-style anchors — autosaved &amp; used in Summary)</label>
+    <textarea id="notes" placeholder="- Key theorem / decision&#10;- Question for later..." disabled></textarea>
+  </div>
   <div id="transcript" aria-live="polite"><p style="color:var(--muted)">Live speech and board photo markers appear here.</p></div>
+  <div id="summary-box" hidden>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong>Enhanced Notes</strong>
+      <button id="btn-copy-summary" type="button" style="width:auto;padding:6px 12px;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--fg)">Copy summary</button>
+    </div>
+    <pre id="summary-text"></pre>
+  </div>
 </main>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const RATE = 16000, FRAME = 4000;
 const SILENCE_MS = 3000, PREROLL_MS = 340, MAX_PENDING = 4 * 60 * 30;
+// Tiny 1-second silent PCM WAV (8 kHz) for optional iOS background audio keep-alive.
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 const S = {session: null, lastId: null, ctx: null, stream: null, node: null, wake: null, startedMs: 0,
   base: 0, samples: 0, acc: [], accN: 0, accT: 0, floor: 0.01, quietMs: 0,
   pend: [], ws: null, wsOpen: false, fails: 0, mode: "ws", sent: 0, photos: 0, rtt: null,
   partial: "", clockTimer: null, pollTimer: null, rem: new Float32Array(0), posting: false,
-  preroll: [], retryTimer: null, wsRetryTimer: null, pingTimer: null};
+  preroll: [], retryTimer: null, wsRetryTimer: null, pingTimer: null, notesTimer: null, keepAudio: null};
 const saveLS = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const readLS = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const notify = (t) => { $("notice").textContent = t || ""; };
 
+// Capture ?token=... from QR scan once and strip it from the browser bar.
+(function ingestUrlToken() {
+  const params = new URLSearchParams(location.search);
+  const tok = params.get("token");
+  if (tok && tok.trim()) {
+    saveLS("frontrow_token", tok.trim());
+    params.delete("token");
+    const clean = location.pathname + (params.toString() ? "?" + params.toString() : "") + location.hash;
+    history.replaceState(null, "", clean);
+  }
+})();
+
 async function api(path, opts = {}) {
-  const tok = readLS("live_ears_token");
-  const hdrs = {"X-Live-Ears": "1", ...(opts.headers || {})};
+  const tok = readLS("frontrow_token") || readLS("live_ears_token");
+  const hdrs = {"X-Frontrow": "1", ...(opts.headers || {})};
   if (tok) hdrs["Authorization"] = "Bearer " + tok;
   const r = await fetch(path, {...opts, headers: hdrs});
   if (r.status === 401) {
-    const entered = window.prompt("Server access token required (LIVE_EARS_TOKEN):");
+    const entered = window.prompt("Server access token required (FRONTROW_TOKEN):");
     if (entered && entered.trim()) {
-      saveLS("live_ears_token", entered.trim());
+      saveLS("frontrow_token", entered.trim());
       return api(path, opts);
     }
   }
@@ -105,7 +136,7 @@ async function loadStatus() {
     const st = await api("api/status");
     $("recent-titles").innerHTML = st.recent.map((t) => `<option value="${t.replace(/[&<>"]/g, "")}">`).join("");
   } catch (e) { notify("Cannot reach server right now."); }
-  const prev = readLS("live_ears_session");
+  const prev = readLS("frontrow_session");
   if (prev && Date.now() / 1000 - prev.started_at < 3 * 3600) {
     $("btn-resume").hidden = false;
     $("btn-resume").textContent = "Resume «" + prev.title + "»";
@@ -182,7 +213,7 @@ function connectWs() {
   const url = new URL(`api/sessions/${S.session.id}/live`, location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   url.hash = "";
-  const tok = readLS("live_ears_token");
+  const tok = readLS("frontrow_token") || readLS("live_ears_token");
   url.search = tok ? ("?token=" + encodeURIComponent(tok)) : "";
   let ws;
   try { ws = new WebSocket(url.href); } catch (e) { S.mode = "post"; return sendPost(); }
@@ -263,6 +294,25 @@ function encodeWav(pcm) {
   return new Blob([b], {type: "audio/wav"});
 }
 
+function startKeepAlive() {
+  if (!$("chk-keepalive").checked) return;
+  try {
+    if (!S.keepAudio) {
+      const a = new Audio(SILENT_WAV);
+      a.loop = true; a.volume = 0.01;
+      S.keepAudio = a;
+    }
+    S.keepAudio.play().catch(() => {});
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({title: "Frontrow Recording", artist: S.session?.title || "Live session"});
+    }
+  } catch (e) {}
+}
+
+function stopKeepAlive() {
+  try { if (S.keepAudio) { S.keepAudio.pause(); S.keepAudio.currentTime = 0; } } catch (e) {}
+}
+
 async function start(prev) {
   try {
     S.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false,
@@ -285,15 +335,18 @@ async function start(prev) {
     S.session = prev || await api("api/sessions", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({title: $("title").value.trim()})});
   } catch (e) { stop(false); return notify("Could not start session: " + e.message); }
-  saveLS("live_ears_session", S.session); S.lastId = S.session.id; S.photos = 0;
+  saveLS("frontrow_session", S.session); S.lastId = S.session.id; S.photos = 0;
   $("title").value = S.session.title; $("title").disabled = true; $("btn-resume").hidden = true;
   $("btn-record").textContent = "End session"; $("btn-record").classList.add("recording");
-  $("btn-photo").disabled = false;
+  $("btn-photo").disabled = false; $("btn-summary").disabled = false;
+  $("notes").disabled = false;
+  try { const n = await api(`api/sessions/${S.session.id}/notes`); $("notes").value = n.notes || ""; } catch (e) {}
   S.startedMs = Date.now();
   S.clockTimer = setInterval(renderCounters, 1000);
   S.pollTimer = setInterval(poll, 1500);
   connectWs();
   requestWakeLock();
+  startKeepAlive();
 }
 
 async function requestWakeLock() {
@@ -302,11 +355,12 @@ async function requestWakeLock() {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && S.session) { requestWakeLock(); if (S.ctx) S.ctx.resume(); }
-  if (document.visibilityState === "hidden" && S.session) notify("Page backgrounded: mobile browsers may pause mic capture.");
+  if (document.visibilityState === "hidden" && S.session) notify("Page backgrounded: for pocket screen-off recording use the iOS Swift template.");
 });
 
 async function stop(endSession) {
   flushAcc();
+  stopKeepAlive();
   if (S.node) S.node.disconnect();
   if (S.stream) S.stream.getTracks().forEach((t) => t.stop());
   if (S.ctx) { S.ctx.onstatechange = null; S.ctx.close(); }
@@ -323,12 +377,30 @@ async function stop(endSession) {
     notify("");
   }
   const sess = S.session;
-  if (endSession && sess) { try { await api(`api/sessions/${sess.id}/end`, {method: "POST"}); } catch (e) {} saveLS("live_ears_session", null); }
+  if (endSession && sess) {
+    await saveNotesNow(sess.id);
+    try { await api(`api/sessions/${sess.id}/end`, {method: "POST"}); } catch (e) {}
+    saveLS("frontrow_session", null);
+  }
   Object.assign(S, {session: null, ctx: null, stream: null, node: null, wake: null, ws: null, wsOpen: false,
     acc: [], accN: 0, base: 0, samples: 0, pend: [], partial: "", mode: "ws", fails: 0, preroll: [], quietMs: 0});
   $("btn-record").textContent = "Start recording"; $("btn-record").classList.remove("recording");
   $("btn-photo").disabled = true; $("title").disabled = false; $("title").value = "";
 }
+
+async function saveNotesNow(id) {
+  if (!id) return;
+  try {
+    await api(`api/sessions/${id}/notes`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({notes: $("notes").value})});
+  } catch (e) {}
+}
+
+$("notes").addEventListener("input", () => {
+  const id = (S.session && S.session.id) || S.lastId;
+  clearTimeout(S.notesTimer);
+  S.notesTimer = setTimeout(() => saveNotesNow(id), 700);
+});
 
 function renderCounters() {
   const s = Math.floor((Date.now() - S.startedMs) / 1000);
@@ -367,7 +439,7 @@ async function poll() {
 }
 
 $("btn-record").onclick = () => (S.session ? stop(true) : start(null));
-$("btn-resume").onclick = () => start(readLS("live_ears_session"));
+$("btn-resume").onclick = () => start(readLS("frontrow_session"));
 $("btn-photo").onclick = () => { if (S.session) $("camera").click(); };
 $("camera").onchange = async (ev) => {
   const file = ev.target.files && ev.target.files[0];
@@ -396,6 +468,25 @@ $("btn-copy").onclick = async () => {
     notify("Transcript copied to clipboard.");
     setTimeout(() => notify(""), 2500);
   } catch (e) { notify("Copy failed: " + e.message); }
+};
+$("btn-summary").onclick = async () => {
+  const id = (S.session && S.session.id) || S.lastId;
+  if (!id) return;
+  try {
+    notify("Generating enhanced notes…");
+    await saveNotesNow(id);
+    const res = await api(`api/sessions/${id}/summary`, {method: "POST"});
+    $("summary-box").hidden = false;
+    $("summary-text").textContent = res.summary || "";
+    notify("");
+  } catch (e) { notify("Summary failed (is GROQ_API_KEY / OPENAI_API_KEY / Ollama set?): " + e.message); }
+};
+$("btn-copy-summary").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("summary-text").textContent || "");
+    notify("Summary copied.");
+    setTimeout(() => notify(""), 2000);
+  } catch (e) {}
 };
 loadStatus();
 </script>

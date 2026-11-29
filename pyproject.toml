@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "live-ears-mcp"
-version = "0.1.0"
-description = "Give AI agents live ears and eyes via MCP: phone PWA, dual-channel desktop audio, board photos, and pluggable STT without meeting bots."
+name = "frontrow"
+version = "0.2.0"
+description = "Give AI agents a front-row seat — live audio, native macOS system tap, privacy-guarded screen & board vision, FTS5 search, and Granola-style notes via MCP."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -14,15 +14,18 @@ dependencies = []
 [project.optional-dependencies]
 local = ["faster-whisper>=1.0.0"]
 live = ["vosk>=0.3.45"]
-all = ["faster-whisper>=1.0.0", "vosk>=0.3.45"]
+screen = ["pillow>=10.0.0"]
+all = ["faster-whisper>=1.0.0", "vosk>=0.3.45", "pillow>=10.0.0"]
 
 [project.scripts]
-live-ears-server = "live_ears.server:main"
-live-ears-mcp = "live_ears.mcp_stdio:main"
-live-ears-mac-sensor = "live_ears.sensors.mac_audio:main"
+frontrow = "frontrow.cli:main"
+frontrow-server = "frontrow.server:main"
+frontrow-mcp = "frontrow.mcp_stdio:main"
+frontrow-mac = "frontrow.sensors.mac_audio:main"
+frontrow-screen = "frontrow.sensors.screen_eye:main"
 
 [tool.setuptools.packages.find]
-include = ["live_ears*"]
+include = ["frontrow*"]
 
 [tool.setuptools.package-data]
-live_ears = ["static/*"]
+frontrow = ["static/*"]

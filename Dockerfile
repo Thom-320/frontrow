@@ -2,15 +2,15 @@ FROM python:3.12-slim
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
-COPY live_ears ./live_ears
+COPY frontrow ./frontrow
 
 RUN pip install --no-cache-dir -e ".[local]"
 
-ENV LIVE_EARS_HOST=0.0.0.0 \
-    LIVE_EARS_PORT=8796 \
-    LIVE_EARS_DATA_DIR=/data
+ENV FRONTROW_HOST=0.0.0.0 \
+    FRONTROW_PORT=8796 \
+    FRONTROW_DATA_DIR=/data
 
 VOLUME ["/data"]
 EXPOSE 8796
 
-CMD ["python", "-m", "live_ears.server"]
+CMD ["python", "-m", "frontrow.server"]

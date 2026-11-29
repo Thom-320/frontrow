@@ -1,28 +1,35 @@
 #!/usr/bin/env python3
 """Zero-dependency stdio MCP bridge for Claude Code, Cursor, OpenCode, and Claude Desktop.
 
-Connects to a running `live-ears-server` (`LIVE_EARS_URL`, default http://127.0.0.1:8796)
-using standard library only, exposing `live_transcript` and `live_photo`.
+Connects to a running `frontrow-server` (`FRONTROW_URL`, default http://127.0.0.1:8796)
+using standard library only, exposing `frontrow_transcript`, `frontrow_photo`, and `frontrow_search`.
 """
 from __future__ import annotations
 
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from live_ears.server import MCP_TOOLS, NOTICE_PHOTO, NOTICE_TRANSCRIPT
-from live_ears.store import clean_untrusted, fence_text
+from frontrow import __version__, env
+from frontrow.server import MCP_TOOLS, NOTICE_PHOTO, NOTICE_SEARCH, NOTICE_TRANSCRIPT
+from frontrow.store import clean_untrusted, fence_text
 
-URL = os.environ.get("LIVE_EARS_URL", "http://127.0.0.1:8796").rstrip("/")
-TOKEN = os.environ.get("LIVE_EARS_TOKEN", "").strip()
+URL = env("FRONTROW_URL", "LIVE_EARS_URL", "http://127.0.0.1:8796").rstrip("/")
+TOKEN = env("FRONTROW_TOKEN", "LIVE_EARS_TOKEN")
 VERSION = "2025-06-18"
 
 
 def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
+
+
+def _fence_plain_response(raw: str) -> str:
+    lines = raw.splitlines()
+    header = clean_untrusted(lines[0], 240) if lines else ""
+    body = clean_untrusted("\n".join(lines[1:])) if len(lines) > 1 else ""
+    return fence_text(f"{header}\n<live_transcript>\n{body}\n</live_transcript>")
 
 
 def read_transcript(minutes: float = 10, session: str | None = None) -> tuple[str, bool]:
@@ -32,17 +39,13 @@ def read_transcript(minutes: float = 10, session: str | None = None) -> tuple[st
     req = urllib.request.Request(f"{URL}/api/tail?{urllib.parse.urlencode(query)}", headers=_headers())
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            raw = r.read().decode("utf-8")
-            lines = raw.splitlines()
-            header = clean_untrusted(lines[0], 240) if lines else ""
-            body = clean_untrusted("\n".join(lines[1:])) if len(lines) > 1 else ""
-            return fence_text(f"{header}\n<live_transcript>\n{body}\n</live_transcript>"), False
+            return _fence_plain_response(r.read().decode("utf-8")), False
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return "No matching session found (or none recorded yet).", False
-        return f"ERROR: live-ears server returned HTTP {exc.code}.", True
+        return f"ERROR: frontrow server returned HTTP {exc.code}.", True
     except (urllib.error.URLError, TimeoutError) as exc:
-        return f"ERROR: cannot reach live-ears server at {URL} ({type(exc).__name__}).", True
+        return f"ERROR: cannot reach frontrow server at {URL} ({type(exc).__name__}).", True
 
 
 def read_photo(photo: str | None = None, session: str | None = None, window_s: float = 90) -> tuple[list[dict], bool]:
@@ -55,10 +58,7 @@ def read_photo(photo: str | None = None, session: str | None = None, window_s: f
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             data = json.loads(r.read().decode("utf-8"))
-        lines = str(data.get("text") or "").splitlines()
-        header = clean_untrusted(lines[0], 240) if lines else ""
-        body = clean_untrusted("\n".join(lines[1:])) if len(lines) > 1 else ""
-        fenced = fence_text(f"{header}\n<live_transcript>\n{body}\n</live_transcript>")
+        fenced = _fence_plain_response(str(data.get("text") or ""))
         return [
             {"type": "text", "text": NOTICE_PHOTO},
             {"type": "image", "data": data["jpeg_b64"], "mimeType": "image/jpeg"},
@@ -67,9 +67,23 @@ def read_photo(photo: str | None = None, session: str | None = None, window_s: f
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return [{"type": "text", "text": "No photos found for this session."}], False
-        return [{"type": "text", "text": f"ERROR: live-ears server returned HTTP {exc.code}."}], True
+        return [{"type": "text", "text": f"ERROR: frontrow server returned HTTP {exc.code}."}], True
     except (urllib.error.URLError, TimeoutError) as exc:
-        return [{"type": "text", "text": f"ERROR: cannot reach live-ears server at {URL} ({type(exc).__name__})."}], True
+        return [{"type": "text", "text": f"ERROR: cannot reach frontrow server at {URL} ({type(exc).__name__})."}], True
+
+
+def run_search(query_text: str, session: str | None = None, limit: int = 15) -> tuple[str, bool]:
+    query = {"q": str(query_text)[:200], "limit": str(max(1, min(int(limit), 50))), "format": "text"}
+    if session:
+        query["session"] = str(session)[:80]
+    req = urllib.request.Request(f"{URL}/api/search?{urllib.parse.urlencode(query)}", headers=_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return _fence_plain_response(r.read().decode("utf-8")), False
+    except urllib.error.HTTPError as exc:
+        return f"ERROR: frontrow server returned HTTP {exc.code}.", True
+    except (urllib.error.URLError, TimeoutError) as exc:
+        return f"ERROR: cannot reach frontrow server at {URL} ({type(exc).__name__}).", True
 
 
 def _reply(ident, result=None, error=None) -> None:
@@ -95,7 +109,7 @@ def main() -> int:
                 {
                     "protocolVersion": requested,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "live-ears-mcp", "version": "0.1.0"},
+                    "serverInfo": {"name": "frontrow", "version": __version__},
                 },
             )
         elif method == "ping":
@@ -106,7 +120,7 @@ def main() -> int:
             params = msg.get("params") or {}
             name = params.get("name")
             args = params.get("arguments") or {}
-            if name == "live_transcript":
+            if name == "frontrow_transcript":
                 try:
                     text, failed = read_transcript(args.get("minutes", 10), args.get("session"))
                 except (TypeError, ValueError):
@@ -121,10 +135,10 @@ def main() -> int:
                     {
                         "content": content,
                         "isError": failed,
-                        "_meta": {"provenance": {"untrusted_content": True, "source": "live-transcript"}},
+                        "_meta": {"provenance": {"untrusted_content": True, "source": "frontrow-transcript"}},
                     },
                 )
-            elif name == "live_photo":
+            elif name == "frontrow_photo":
                 try:
                     content, failed = read_photo(args.get("photo"), args.get("session"), args.get("window_s", 90))
                 except (TypeError, ValueError):
@@ -134,7 +148,26 @@ def main() -> int:
                     {
                         "content": content,
                         "isError": failed,
-                        "_meta": {"provenance": {"untrusted_content": True, "source": "live-photo"}},
+                        "_meta": {"provenance": {"untrusted_content": True, "source": "frontrow-photo"}},
+                    },
+                )
+            elif name == "frontrow_search":
+                q = str(args.get("query") or "").strip()
+                if not q:
+                    _reply(ident, {"content": [{"type": "text", "text": "ERROR: query is required."}], "isError": True})
+                    continue
+                text, failed = run_search(q, args.get("session"), args.get("limit", 15))
+                content = (
+                    [{"type": "text", "text": text}]
+                    if failed
+                    else [{"type": "text", "text": NOTICE_SEARCH}, {"type": "text", "text": text}]
+                )
+                _reply(
+                    ident,
+                    {
+                        "content": content,
+                        "isError": failed,
+                        "_meta": {"provenance": {"untrusted_content": True, "source": "frontrow-search"}},
                     },
                 )
             else:
