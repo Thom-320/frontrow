@@ -33,3 +33,17 @@ jobs:
         run: make -C native/mac-audio-tap
       - name: Verify CLI help
         run: ./native/mac-audio-tap/frontrow-audio-tap --help
+
+  worker-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run check
+      - run: npm test

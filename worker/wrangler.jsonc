@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "frontrow-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSIONS",
+        "class_name": "FrontrowStore"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["FrontrowStore"]
+    }
+  ],
+  "vars": {
+    "FRONTROW_LANG": "en",
+    "FRONTROW_RETENTION_DAYS": "14"
+  }
+  // Recommended secret (run `npx wrangler secret put FRONTROW_TOKEN`):
+  //   Protects PWA, sensor uploads, and the OAuth 2.1 approval screen.
+  // Optional secret (`npx wrangler secret put GROQ_API_KEY`):
+  //   Uses Groq whisper-large-v3-turbo + llama-3.3-70b-versatile instead of Workers AI.
+}

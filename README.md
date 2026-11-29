@@ -8,7 +8,17 @@
 
 ## 3-Step Setup (Works with Any Harness, Chatbot, or Phone)
 
-### 1. Paste This Into Your AI Harness *(Recommended — 10 Seconds)*
+### Option A: 1-Click Cloud Deploy (Zero VPS, Zero API Keys, Cloudflare Free Plan)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Thom-320/frontrow/tree/main/worker)
+
+Deploys a private serverless instance (`https://frontrow-edge.<you>.workers.dev`) using **Workers AI Whisper** (free daily quota, or optional `GROQ_API_KEY`), **Durable Objects SQLite + FTS5**, the phone PWA, and **OAuth 2.1** for **ChatGPT**, **Claude Web**, and **Claude Code**. After deploying, optionally lock access with:
+
+```bash
+cd worker && npx wrangler secret put FRONTROW_TOKEN
+```
+
+### Option B: Local / Self-Hosted (Paste Into Your AI Harness — 10 Seconds)
 
 Copy and paste this into **Claude Code**, **OpenCode**, **Codex**, **Antigravity**, or **Cursor** — your agent installs Frontrow, compiles the macOS audio tap if needed, wires the MCP server, and verifies it automatically:
 
