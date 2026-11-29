@@ -1,0 +1,20 @@
+services:
+  live-ears:
+    build: .
+    ports:
+      - "8796:8796"
+    environment:
+      LIVE_EARS_HOST: "0.0.0.0"
+      LIVE_EARS_PORT: "8796"
+      LIVE_EARS_DATA_DIR: "/data"
+      LIVE_EARS_TOKEN: "${LIVE_EARS_TOKEN:-change-me-local-dev-token}"
+      LIVE_EARS_STT: "${LIVE_EARS_STT:-local}"
+      LIVE_EARS_LANG: "${LIVE_EARS_LANG:-en}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      SONIOX_API_KEY: "${SONIOX_API_KEY:-}"
+    volumes:
+      - live_ears_data:/data
+    restart: unless-stopped
+
+volumes:
+  live_ears_data:

@@ -1,0 +1,11 @@
+{
+  "name": "Live Ears & Eyes",
+  "short_name": "Live Ears",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f5",
+  "theme_color": "#14532d",
+  "lang": "en",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml"}]
+}
