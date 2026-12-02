@@ -161,6 +161,7 @@ Safari suspends `AudioContext` when the screen locks. See [`ios/README.md`](ios/
 ## Development
 
 ```bash
+pip install -e '.[test]'   # Pillow, used by the screen tests
 python3 -m unittest discover -s tests -v
 ```
 

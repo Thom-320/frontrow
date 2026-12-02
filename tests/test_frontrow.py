@@ -241,22 +241,36 @@ class SonioxLiveAndSTTTests(unittest.TestCase):
 
         fake_bytes = _server_frame(ev1) + _server_frame(ev2)
 
+        audio_sent = threading.Event()
+
         class _FakeSock:
             def __init__(self):
                 self.sent = bytearray()
 
             def sendall(self, b):
                 self.sent.extend(b)
+                audio_sent.set()
 
             def close(self):
                 pass
+
+        class _ServerReplies:
+            """Like the real server: replies arrive only after audio was sent (otherwise the reader
+            consumed 'finished' first and receive() raced into 'soniox stream closed')."""
+
+            def __init__(self, data: bytes):
+                self._buf = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                audio_sent.wait(timeout=5)
+                return self._buf.read(n)
 
         fake_sock = _FakeSock()
         stream = SonioxLiveStream(
             meta["id"],
             store,
             api_key="dummy",
-            connect_fn=lambda h, p, cfg: (fake_sock, io.BytesIO(fake_bytes)),
+            connect_fn=lambda h, p, cfg: (fake_sock, _ServerReplies(fake_bytes)),
         )
         t0 = time.time()
         stream.receive(t0, b"\x01\x00" * 1600)
