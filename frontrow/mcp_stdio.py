@@ -2,7 +2,7 @@
 """Zero-dependency stdio MCP bridge for Claude Code, Cursor, OpenCode, and Claude Desktop.
 
 Connects to a running `frontrow-server` (`FRONTROW_URL`, default http://127.0.0.1:8796)
-using standard library only, exposing `frontrow_transcript`, `frontrow_photo`, and `frontrow_search`.
+using standard library only, exposing `frontrow_transcript`, `frontrow_photo`, `frontrow_search`, and `frontrow_questions`.
 """
 from __future__ import annotations
 
@@ -46,6 +46,32 @@ def read_transcript(minutes: float = 10, session: str | None = None) -> tuple[st
         return f"ERROR: frontrow server returned HTTP {exc.code}.", True
     except (urllib.error.URLError, TimeoutError) as exc:
         return f"ERROR: cannot reach frontrow server at {URL} ({type(exc).__name__}).", True
+
+
+def run_questions_remote(args: dict) -> tuple[list[dict], bool]:
+    """Forward `frontrow_questions` to the server's own /mcp endpoint (it owns the bank and the model key)."""
+    body = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "frontrow_questions", "arguments": args}}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{URL}/mcp", data=body, headers={**_headers(), "Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return [{"type": "text", "text": f"ERROR: frontrow server returned HTTP {exc.code}."}], True
+    except (urllib.error.URLError, TimeoutError) as exc:
+        return [{"type": "text", "text": f"ERROR: cannot reach frontrow server at {URL} ({type(exc).__name__})."}], True
+    result = data.get("result") or {}
+    content = [
+        {"type": "text", "text": clean_untrusted(str(c.get("text") or ""))}
+        for c in result.get("content") or []
+        if isinstance(c, dict) and c.get("type") == "text"
+    ]
+    if not content:
+        return [{"type": "text", "text": "ERROR: empty reply from frontrow server."}], True
+    return content, bool(result.get("isError"))
 
 
 def read_photo(photo: str | None = None, session: str | None = None, window_s: float = 90) -> tuple[list[dict], bool]:
@@ -168,6 +194,16 @@ def main() -> int:
                         "content": content,
                         "isError": failed,
                         "_meta": {"provenance": {"untrusted_content": True, "source": "frontrow-search"}},
+                    },
+                )
+            elif name == "frontrow_questions":
+                content, failed = run_questions_remote(args if isinstance(args, dict) else {})
+                _reply(
+                    ident,
+                    {
+                        "content": content,
+                        "isError": failed,
+                        "_meta": {"provenance": {"untrusted_content": True, "source": "frontrow-questions"}},
                     },
                 )
             else:

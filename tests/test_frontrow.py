@@ -422,7 +422,7 @@ class ServerAndMCPTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
         tools = [t["name"] for t in json.loads(body)["result"]["tools"]]
-        self.assertEqual(tools, ["frontrow_transcript", "frontrow_photo", "frontrow_search"])
+        self.assertEqual(tools, ["frontrow_transcript", "frontrow_photo", "frontrow_search", "frontrow_questions"])
 
         st, body, _ = self._req(
             "/mcp",
