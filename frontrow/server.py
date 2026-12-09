@@ -29,6 +29,8 @@ from frontrow.store import (
     format_tail,
 )
 from frontrow.stt import Transcriber, pcm_from_wav, read_secret
+from frontrow.polls import CODE_RE, PollBusy, PollClosed, PollError, PollStore
+from frontrow.qr import svg as qr_svg
 from frontrow.questions import QuestionBank, format_questions, suggest_questions
 from frontrow.summarize import generate_summary
 
@@ -38,6 +40,8 @@ STATIC_FILES = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
+POLL_PAGE = ("poll.html", "text/html; charset=utf-8")
+BASE_URL_RE = re.compile(r"https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]{1,64}){0,4}")
 
 STREAM_IDLE_S = 600
 MAX_AUDIO = 2_000_000
@@ -216,6 +220,7 @@ class ServerConfig:
         streams: StreamManager | None = None,
         search_index: SearchIndex | None = None,
         question_bank: QuestionBank | None = None,
+        polls: PollStore | None = None,
         token: str = "",
         tailscale_users: set[str] | None = None,
         origin: str = "",
@@ -229,6 +234,7 @@ class ServerConfig:
         self.transcriber.stream_manager = self.streams
         self.search = search_index or SearchIndex(store)
         self.question_bank = question_bank if question_bank is not None else QuestionBank.from_env(store)
+        self.polls = polls or PollStore()
         self.token = token
         self.tailscale_users = {u.strip().lower() for u in (tailscale_users or set()) if u.strip()}
         self.origin = origin.strip().rstrip("/")
@@ -563,8 +569,25 @@ def make_handler(cfg: ServerConfig):
             if path in STATIC_FILES:
                 fname, ctype = STATIC_FILES[path]
                 return self._respond(200, (STATIC_DIR / fname).read_bytes(), ctype)
+            parts = path.strip("/").split("/")
+            if len(parts) == 2 and parts[0] == "p" and CODE_RE.fullmatch(parts[1]):
+                return self._respond(200, (STATIC_DIR / POLL_PAGE[0]).read_bytes(), POLL_PAGE[1])
+            if len(parts) == 3 and parts[:2] == ["api", "p"]:
+                try:
+                    return self._respond(200, cfg.polls.public(parts[2]))
+                except KeyError:
+                    return self._respond(404, {"error": "this question is no longer open"})
             if self._authorized(q) is None:
                 return self._respond(401, {"error": "unauthorized"})
+            if len(parts) == 3 and parts[:2] == ["api", "polls"]:
+                try:
+                    raw_qid = q.get("qid", "")
+                    qid = int(raw_qid) if raw_qid.isascii() and raw_qid.isdigit() else None
+                    return self._respond(200, cfg.polls.results(parts[2], qid))
+                except KeyError:
+                    return self._respond(404, {"error": "unknown poll"})
+                except PollError as exc:
+                    return self._respond(400, {"error": str(exc)})
             if path == "/api/status":
                 metas = cfg.store.sessions()
                 titles = list(dict.fromkeys(m["title"] for m in metas if not m["title"].startswith("Session 20")))
@@ -713,9 +736,45 @@ def make_handler(cfg: ServerConfig):
             except OSError:
                 pass
 
+        def _poll_base(self, requested: str) -> str:
+            if cfg.origin.startswith(("https://", "http://")):
+                return cfg.origin
+            requested = (requested or "").strip().rstrip("/")
+            if BASE_URL_RE.fullmatch(requested):
+                return requested
+            host = self.headers.get("Host") or ""
+            if re.fullmatch(r"[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?", host):
+                return "http://" + host
+            raise ValueError("cannot tell the address students should open")
+
+        def _public_vote(self, code: str) -> None:
+            # Students have no token; the poll code is their only key. Same-origin plus a
+            # custom header keeps other sites from voting through a student's browser.
+            if self.headers.get("X-Frontrow") != "1":
+                return self._respond(403, {"error": "missing X-Frontrow header"})
+            if not self._same_origin():
+                return self._respond(403, {"error": "cross-origin vote refused"})
+            try:
+                data = json.loads(self._read_body(4096))
+                if not isinstance(data, dict):
+                    raise ValueError("body must be a JSON object")
+                voter = str(data.get("voter") or "")
+                return self._respond(200, cfg.polls.vote(code, voter, data.get("qid"), data.get("choice")))
+            except KeyError:
+                return self._respond(404, {"error": "this question is no longer open"})
+            except PollClosed as exc:
+                return self._respond(409, {"error": str(exc)})
+            except PollBusy as exc:
+                return self._respond(429, {"error": str(exc)})
+            except (PollError, ValueError, UnicodeDecodeError) as exc:
+                return self._respond(400, {"error": str(exc)[:200]})
+
         def do_POST(self):
             self._read_bytes = 0
             path, q = self._route()
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "p"] and parts[3] == "vote":
+                return self._public_vote(parts[2])
             if self._authorized(q) is None:
                 return self._respond(401, {"error": "unauthorized"})
             if path == "/mcp":
@@ -734,8 +793,38 @@ def make_handler(cfg: ServerConfig):
             if not has_bearer and not has_csrf:
                 return self._respond(403, {"error": "missing X-Frontrow header"})
 
-            parts = path.strip("/").split("/")
             try:
+                if parts and parts[:2] == ["api", "polls"]:
+                    data = json.loads(self._read_body(MAX_JSON)) if self._content_length() else {}
+                    if not isinstance(data, dict):
+                        raise ValueError("body must be a JSON object")
+                    if len(parts) == 2:
+                        url_base = self._poll_base(str(data.get("base") or ""))
+                        room = cfg.polls.create_room()
+                        url = f"{url_base}/p/{room['code']}"
+                        try:
+                            svg = qr_svg(url)
+                        except ValueError:
+                            cfg.polls.drop(room["code"])
+                            raise
+                        return self._respond(201, {**room, "url": url, "qr_svg": svg})
+                    if len(parts) == 4:
+                        code, action = parts[2], parts[3]
+                        try:
+                            if action == "questions":
+                                return self._respond(201, cfg.polls.push(code, data))
+                            if action == "current":
+                                return self._respond(200, cfg.polls.show(code, data.get("qid")))
+                            if action == "reveal":
+                                revealed = data.get("revealed", True)
+                                if not isinstance(revealed, bool):
+                                    raise ValueError("revealed must be true or false")
+                                return self._respond(200, cfg.polls.reveal(code, data.get("qid"), revealed))
+                        except KeyError:
+                            return self._respond(404, {"error": "unknown poll"})
+                        except PollClosed as exc:
+                            return self._respond(409, {"error": str(exc)})
+                    return self._respond(404, {"error": "not found"})
                 if parts == ["api", "sessions"]:
                     data = json.loads(self._read_body(MAX_JSON) or b"{}") if self._content_length() else {}
                     return self._respond(201, cfg.store.create(data.get("title")))
