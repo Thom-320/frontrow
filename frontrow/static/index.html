@@ -45,6 +45,41 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;wid
 #summary-text{white-space:pre-wrap;font-size:14px;margin:0;font-family:ui-monospace,SFMono-Regular,monospace}
 .meter{height:8px;border-radius:4px;background:var(--border);overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--green);transition:width .1s}
+.qbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.qbar strong{flex:1 1 auto}
+.qbar select,.qbar button{font:inherit;font-size:14px;width:auto;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--fg)}
+.qbar #btn-generate{background:var(--btn-go,#15803d);color:#fff;border-color:transparent;font-weight:700}
+.qbar #btn-generate:disabled{opacity:.55;cursor:default}
+#questions-box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px}
+.qhint{font-size:13px;color:var(--muted);margin:0 0 8px}
+.qcard{border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:10px;background:var(--bg)}
+.qsrc{font-size:12px;color:var(--muted);margin-bottom:6px;overflow-wrap:anywhere}
+.qsrc b{color:var(--green)}
+.qstem{font-weight:700;margin-bottom:6px;overflow-wrap:anywhere}
+.qopt{display:flex;gap:8px;align-items:flex-start;margin:4px 0;font-size:15px}
+.qopt input{width:auto;margin:4px 0 0;flex:none}
+.qopt span{flex:1;overflow-wrap:anywhere}
+.qexp{font-size:13px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+[contenteditable]{outline:none;border-radius:6px;padding:1px 3px}
+[contenteditable]:focus{box-shadow:0 0 0 2px var(--green)}
+.qacts{display:flex;gap:8px;margin-top:8px}
+.qacts button{width:auto;padding:8px 14px;font-size:14px;border-radius:10px}
+.qacts .proj{background:var(--btn-go,#15803d);color:#fff}
+.qacts .drop{background:transparent;color:var(--muted);border:1px solid var(--border)}
+#projector{position:fixed;inset:0;z-index:50;background:#0d130f;color:#f3f6f3;display:flex;flex-direction:column;
+  padding:max(24px,env(safe-area-inset-top)) clamp(20px,5vw,72px) max(24px,env(safe-area-inset-bottom));overflow-y:auto}
+#pj-stem{font-size:clamp(26px,4.2vw,56px);line-height:1.2;font-weight:800;margin:clamp(8px,4vh,48px) 0 clamp(16px,4vh,40px);overflow-wrap:anywhere}
+#pj-opts{display:grid;gap:clamp(10px,2vh,18px);grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.pj-opt{display:flex;gap:16px;align-items:center;font-size:clamp(20px,2.8vw,38px);padding:clamp(12px,2vh,22px) 20px;
+  border-radius:18px;background:#1b241e;border:2px solid #2c3a30;overflow-wrap:anywhere;transition:background .2s,border-color .2s,opacity .2s}
+.pj-opt b{flex:none;width:1.6em;height:1.6em;border-radius:50%;display:grid;place-items:center;background:#2c3a30;font-size:.8em}
+#projector.revealed .pj-opt{opacity:.45}
+#projector.revealed .pj-opt.ok{opacity:1;background:#14532d;border-color:#22c55e}
+#pj-exp{font-size:clamp(16px,2vw,26px);color:#b9c4bb;margin-top:clamp(12px,3vh,28px);min-height:1.4em}
+.pj-bar{display:flex;gap:10px;margin-top:auto;padding-top:20px;flex-wrap:wrap}
+.pj-bar button{width:auto;flex:1 1 140px;font-size:18px;padding:14px;border-radius:14px;background:#1b241e;color:#f3f6f3;border:1px solid #2c3a30}
+.pj-bar #pj-reveal{background:#22c55e;color:#08210f;border-color:transparent}
+.pj-count{font-size:15px;color:#8b978e}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -62,6 +97,7 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;wid
     <button id="btn-photo" type="button" disabled>Snap board</button>
     <button id="btn-copy" type="button">Copy transcript</button>
     <button id="btn-summary" type="button" disabled>Summarize</button>
+    <button id="btn-questions" type="button" disabled>Questions</button>
   </div>
   <label class="toggle"><input id="chk-keepalive" type="checkbox" checked> Keep-alive audio (helps mobile Safari resist background pause)</label>
   <input id="camera" type="file" accept="image/*" capture="environment" hidden>
@@ -86,7 +122,31 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;wid
     </div>
     <pre id="summary-text"></pre>
   </div>
+  <section id="questions-box" hidden aria-labelledby="q-title">
+    <div class="qbar">
+      <strong id="q-title">Suggested questions</strong>
+      <label class="toggle" for="q-minutes" style="margin:0">Last
+        <select id="q-minutes"><option value="5">5 min</option><option value="10" selected>10 min</option>
+          <option value="15">15 min</option><option value="30">30 min</option></select></label>
+      <button id="btn-q-refresh" type="button">From bank</button>
+      <button id="btn-generate" type="button">Create with AI</button>
+    </div>
+    <p class="qhint" id="q-hint">Bank matches are free. “Create with AI” writes new ones from what you just explained (one model call). Edit any text, pick the right answer, then Project.</p>
+    <div id="q-list"></div>
+  </section>
 </main>
+<div id="projector" hidden role="dialog" aria-modal="true" aria-labelledby="pj-stem">
+  <div class="pj-count" id="pj-count"></div>
+  <div id="pj-stem"></div>
+  <div id="pj-opts"></div>
+  <div id="pj-exp"></div>
+  <div class="pj-bar">
+    <button id="pj-prev" type="button">← Previous</button>
+    <button id="pj-reveal" type="button">Show answer</button>
+    <button id="pj-next" type="button">Next →</button>
+    <button id="pj-close" type="button">Close (Esc)</button>
+  </div>
+</div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -127,7 +187,11 @@ async function api(path, opts = {}) {
       return api(path, opts);
     }
   }
-  if (!r.ok) throw new Error(path + " -> " + r.status);
+  if (!r.ok) {
+    let msg = path.split("?")[0] + " -> " + r.status;
+    try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) {}
+    throw new Error(msg);
+  }
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
 }
 
@@ -338,7 +402,7 @@ async function start(prev) {
   saveLS("frontrow_session", S.session); S.lastId = S.session.id; S.photos = 0;
   $("title").value = S.session.title; $("title").disabled = true; $("btn-resume").hidden = true;
   $("btn-record").textContent = "End session"; $("btn-record").classList.add("recording");
-  $("btn-photo").disabled = false; $("btn-summary").disabled = false;
+  $("btn-photo").disabled = false; $("btn-summary").disabled = false; $("btn-questions").disabled = false;
   $("notes").disabled = false;
   try { const n = await api(`api/sessions/${S.session.id}/notes`); $("notes").value = n.notes || ""; } catch (e) {}
   S.startedMs = Date.now();
@@ -488,6 +552,124 @@ $("btn-copy-summary").onclick = async () => {
     setTimeout(() => notify(""), 2000);
   } catch (e) {}
 };
+// ---- Suggested questions (teacher panel + projector) ----
+const LETTERS = "ABCDEF";
+const Q = {items: [], cur: 0, busy: false};
+const qSession = () => (S.session && S.session.id) || S.lastId;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function editable(node, onChange) {
+  node.contentEditable = "plaintext-only";
+  if (node.contentEditable !== "plaintext-only") node.contentEditable = "true";
+  node.spellcheck = true;
+  node.addEventListener("input", () => onChange(node.textContent.trim()));
+  return node;
+}
+function renderQuestions() {
+  const list = $("q-list"); list.textContent = "";
+  if (!Q.items.length) { list.appendChild(el("p", "qhint", "No questions yet.")); return; }
+  Q.items.forEach((q, i) => {
+    const card = el("div", "qcard");
+    const src = el("div", "qsrc");
+    const tag = el("b", null, q.source === "bank" ? "Bank" : "AI");
+    src.appendChild(tag);
+    const extra = q.source === "bank" ? (q.topic ? " · " + q.topic : "") : (q.based_on ? " · from " + q.based_on : "");
+    src.appendChild(document.createTextNode(extra));
+    card.appendChild(src);
+    card.appendChild(editable(el("div", "qstem", q.stem), (v) => { q.stem = v; }));
+    const name = "qa" + i + "-" + Math.random().toString(36).slice(2, 7);
+    q.options.forEach((opt, j) => {
+      const row = el("label", "qopt");
+      const r = el("input"); r.type = "radio"; r.name = name; r.checked = q.answer === j;
+      r.setAttribute("aria-label", "Mark option " + LETTERS[j] + " as correct");
+      r.onchange = () => { q.answer = j; };
+      row.appendChild(r);
+      row.appendChild(el("b", null, LETTERS[j] + ")"));
+      row.appendChild(editable(el("span", null, opt), (v) => { q.options[j] = v; }));
+      card.appendChild(row);
+    });
+    card.appendChild(editable(el("div", "qexp", q.explanation || ""), (v) => { q.explanation = v; }));
+    const acts = el("div", "qacts");
+    const pj = el("button", "proj", "Project"); pj.type = "button"; pj.onclick = () => openProjector(i);
+    const dr = el("button", "drop", "Discard"); dr.type = "button";
+    dr.onclick = () => { Q.items.splice(i, 1); renderQuestions(); };
+    acts.append(pj, dr); card.appendChild(acts);
+    list.appendChild(card);
+  });
+}
+async function loadQuestions(generate) {
+  const id = qSession();
+  if (!id || Q.busy) return;
+  Q.busy = true; $("btn-generate").disabled = true; $("btn-q-refresh").disabled = true;
+  $("questions-box").hidden = false;
+  notify(generate ? "Writing questions from your explanation…" : "Looking in the question bank…");
+  try {
+    if (S.session) await saveNotesNow(id);
+    const res = await api(`api/sessions/${id}/questions`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({minutes: Number($("q-minutes").value), count: 3, generate})});
+    const fresh = [...(res.generated || []), ...(res.from_bank || [])];
+    const seen = new Set(Q.items.map((q) => q.stem));
+    Q.items = [...fresh.filter((q) => !seen.has(q.stem)), ...Q.items];
+    renderQuestions();
+    if (!fresh.length) {
+      notify(generate ? "The model returned no usable questions; try again or widen the window."
+        : (res.bank_configured ? "No bank matches for the last minutes. Try “Create with AI”."
+          : "No question bank configured (FRONTROW_QUESTION_BANK). Try “Create with AI”."));
+    } else notify("");
+  } catch (e) { notify("Questions failed: " + e.message); }
+  finally { Q.busy = false; $("btn-generate").disabled = false; $("btn-q-refresh").disabled = false; }
+}
+function drawProjector() {
+  const q = Q.items[Q.cur]; if (!q) return closeProjector();
+  const P = $("projector"); P.classList.remove("revealed");
+  $("pj-count").textContent = `Question ${Q.cur + 1} of ${Q.items.length}`;
+  $("pj-stem").textContent = q.stem;
+  const box = $("pj-opts"); box.textContent = "";
+  q.options.forEach((opt, j) => {
+    const o = el("div", "pj-opt" + (j === q.answer ? " ok" : ""));
+    o.append(el("b", null, LETTERS[j]), el("span", null, opt));
+    box.appendChild(o);
+  });
+  $("pj-exp").textContent = "";
+  $("pj-reveal").textContent = "Show answer";
+  $("pj-prev").disabled = Q.cur === 0; $("pj-next").disabled = Q.cur >= Q.items.length - 1;
+}
+function revealAnswer() {
+  const q = Q.items[Q.cur]; const P = $("projector");
+  if (P.classList.toggle("revealed")) {
+    $("pj-exp").textContent = q.answer != null ? `Answer: ${LETTERS[q.answer]}. ${q.explanation || ""}` : (q.explanation || "");
+    $("pj-reveal").textContent = "Hide answer";
+  } else { $("pj-exp").textContent = ""; $("pj-reveal").textContent = "Show answer"; }
+}
+function openProjector(i) {
+  Q.cur = i; $("projector").hidden = false; drawProjector();
+  const P = $("projector");
+  if (P.requestFullscreen) P.requestFullscreen().catch(() => {});
+  $("pj-reveal").focus();
+}
+function closeProjector() {
+  $("projector").hidden = true;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+$("btn-questions").onclick = () => {
+  const box = $("questions-box");
+  box.hidden = false; box.scrollIntoView({behavior: "smooth", block: "start"});
+  if (!Q.items.length) loadQuestions(false);
+};
+$("btn-q-refresh").onclick = () => loadQuestions(false);
+$("btn-generate").onclick = () => loadQuestions(true);
+$("pj-reveal").onclick = revealAnswer;
+$("pj-close").onclick = closeProjector;
+$("pj-prev").onclick = () => { if (Q.cur > 0) { Q.cur--; drawProjector(); } };
+$("pj-next").onclick = () => { if (Q.cur < Q.items.length - 1) { Q.cur++; drawProjector(); } };
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && !$("projector").hidden) closeProjector(); });
+document.addEventListener("keydown", (e) => {
+  if ($("projector").hidden) return;
+  if (e.key === "Escape") closeProjector();
+  else if (e.key === "ArrowRight") $("pj-next").click();
+  else if (e.key === "ArrowLeft") $("pj-prev").click();
+  else if (e.key === " " && document.activeElement === document.body) { e.preventDefault(); revealAnswer(); }
+});
+{ const saved = readLS("frontrow_session"); if (saved && saved.id) { S.lastId = saved.id; $("btn-questions").disabled = false; } }
 loadStatus();
 </script>
 </body>
