@@ -80,6 +80,22 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;wid
 .pj-bar button{width:auto;flex:1 1 140px;font-size:18px;padding:14px;border-radius:14px;background:#1b241e;color:#f3f6f3;border:1px solid #2c3a30}
 .pj-bar #pj-reveal{background:#22c55e;color:#08210f;border-color:transparent}
 .pj-count{font-size:15px;color:#8b978e}
+.pj-main{display:flex;gap:clamp(16px,3vw,48px);align-items:flex-start;flex:1 0 auto}
+.pj-q{flex:1;min-width:0}
+#pj-live{flex:none;width:clamp(200px,22vw,320px);margin-top:clamp(8px,4vh,48px);text-align:center;color:#b9c4bb;font-size:clamp(14px,1.4vw,18px)}
+#pj-live img{display:block;width:100%;aspect-ratio:1;border-radius:14px;background:#fff;image-rendering:pixelated}
+#pj-url{margin-top:10px;font-weight:700;color:#f3f6f3;overflow-wrap:anywhere}
+#pj-total{margin-top:6px;font-size:clamp(18px,2vw,28px);font-weight:800;color:#f3f6f3}
+#pj-correct{margin-top:4px;color:#86efac;font-weight:700;min-height:1.3em}
+#pj-warn{margin-top:8px;color:#fcd34d;font-size:14px}
+.pj-opt{position:relative;overflow:hidden}
+.pj-opt>span{flex:1;position:relative}
+.pj-fill{position:absolute;inset:0 auto 0 0;width:0;background:rgba(134,239,172,.16);transition:width .4s ease;pointer-events:none}
+.pj-pct{position:relative;flex:none;font-style:normal;font-weight:800;font-variant-numeric:tabular-nums;display:none}
+#projector.results .pj-pct{display:inline}
+#projector:not(.results) .pj-fill{width:0!important}
+@media (max-width:760px){.pj-main{flex-direction:column-reverse;align-items:stretch}#pj-live{width:min(240px,60vw);margin:12px auto 0}}
+@media (prefers-reduced-motion:reduce){.pj-fill{transition:none}}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -137,11 +153,24 @@ button{font:inherit;font-weight:700;border:0;border-radius:16px;padding:16px;wid
 </main>
 <div id="projector" hidden role="dialog" aria-modal="true" aria-labelledby="pj-stem">
   <div class="pj-count" id="pj-count"></div>
-  <div id="pj-stem"></div>
-  <div id="pj-opts"></div>
-  <div id="pj-exp"></div>
+  <div class="pj-main">
+    <div class="pj-q">
+      <div id="pj-stem"></div>
+      <div id="pj-opts"></div>
+      <div id="pj-exp"></div>
+    </div>
+    <aside id="pj-live" hidden aria-label="Answer from your phone">
+      <img id="pj-qr" alt="QR code to answer from a phone">
+      <div id="pj-url"></div>
+      <div id="pj-total" aria-live="polite"></div>
+      <div id="pj-correct"></div>
+      <div id="pj-warn" hidden>Phones cannot open localhost. Open Frontrow from its network address or set FRONTROW_ORIGIN.</div>
+    </aside>
+  </div>
   <div class="pj-bar">
     <button id="pj-prev" type="button">← Previous</button>
+    <button id="pj-class" type="button">Answer on phones (QR)</button>
+    <button id="pj-results" type="button" hidden>Show results (R)</button>
     <button id="pj-reveal" type="button">Show answer</button>
     <button id="pj-next" type="button">Next →</button>
     <button id="pj-close" type="button">Close (Esc)</button>
@@ -626,19 +655,105 @@ function drawProjector() {
   const box = $("pj-opts"); box.textContent = "";
   q.options.forEach((opt, j) => {
     const o = el("div", "pj-opt" + (j === q.answer ? " ok" : ""));
-    o.append(el("b", null, LETTERS[j]), el("span", null, opt));
+    o.append(el("i", "pj-fill"), el("b", null, LETTERS[j]), el("span", null, opt), el("em", "pj-pct", "0%"));
     box.appendChild(o);
   });
   $("pj-exp").textContent = "";
   $("pj-reveal").textContent = "Show answer";
   $("pj-prev").disabled = Q.cur === 0; $("pj-next").disabled = Q.cur >= Q.items.length - 1;
+  P.classList.remove("results"); $("pj-results").textContent = "Show results (R)";
+  $("pj-total").textContent = ""; $("pj-correct").textContent = "";
+  if (Q.room) syncClass();
+}
+// ---- Answer from phones: one QR per class, each projected question appears on the phones ----
+const qSig = (q) => JSON.stringify([q.stem, q.options, q.answer, q.explanation || ""]);
+function stopLive() { clearTimeout(Q.liveTimer); Q.liveTimer = null; }
+async function startClass() {
+  const btn = $("pj-class"); btn.disabled = true;
+  try {
+    const base = new URL(".", location.href).toString().replace(/\/$/, "");
+    Q.room = await api("api/polls", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({base})});
+    Q.items.forEach((q) => { delete q.qid; delete q.sig; });
+    $("pj-qr").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(Q.room.qr_svg);
+    $("pj-url").textContent = Q.room.url.replace(/^https?:\/\//, "");
+    $("pj-warn").hidden = !/^https?:\/\/(localhost|127\.|\[::1\])/.test(Q.room.url);
+    $("pj-live").hidden = false; $("pj-results").hidden = false; btn.hidden = true;
+    await syncClass();
+  } catch (e) { $("pj-exp").textContent = "Could not start answers on phones: " + e.message; }
+  finally { btn.disabled = false; }
+}
+// Next/Prev can fire faster than the network: run syncs one at a time and skip stale ones,
+// so the phones always end on the question the projector shows.
+function syncClass() {
+  const gen = Q.syncGen = (Q.syncGen || 0) + 1;
+  Q.syncChain = (Q.syncChain || Promise.resolve()).then(() => doSync(gen)).catch(() => {});
+  return Q.syncChain;
+}
+function showRevealed() {
+  const q = Q.items[Q.cur]; const P = $("projector");
+  P.classList.add("revealed", "results");
+  $("pj-exp").textContent = q.answer != null ? `Answer: ${LETTERS[q.answer]}. ${q.explanation || ""}` : (q.explanation || "");
+  $("pj-reveal").textContent = "Hide answer"; $("pj-results").textContent = "Hide results (R)";
+}
+async function doSync(gen) {
+  const q = Q.items[Q.cur]; if (!Q.room || !q || gen !== Q.syncGen) return;
+  stopLive();
+  const code = Q.room.code;
+  try {
+    if (q.qid == null || q.sig !== qSig(q)) {
+      const r = await api(`api/polls/${code}/questions`, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({stem: q.stem, options: q.options, answer: q.answer, explanation: q.explanation || ""})});
+      q.qid = r.qid; q.sig = qSig(q);
+    } else {
+      await api(`api/polls/${code}/current`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({qid: q.qid})});
+      // Coming back to a question that was already answered shows it answered again;
+      // the server keeps answering closed once the answer has been shown.
+      const r = await api(`api/polls/${code}?qid=${q.qid}`);
+      if (gen !== Q.syncGen) return;
+      if (r.revealed) showRevealed();
+    }
+    if (gen !== Q.syncGen) return;
+    await pollResults();
+  } catch (e) { $("pj-total").textContent = e.message; }
+}
+async function pushReveal(revealed) {
+  const q = Q.items[Q.cur]; if (!Q.room || !q || q.qid == null) return;
+  try {
+    const r = await api(`api/polls/${Q.room.code}/reveal`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({qid: q.qid, revealed})});
+    showResults(r);
+  } catch (e) { $("pj-total").textContent = e.message; }
+}
+function showResults(r) {
+  const q = Q.items[Q.cur]; if (!q || r.qid !== q.qid) return;
+  $("pj-total").textContent = r.total === 1 ? "1 answer" : `${r.total} answers`;
+  const P = $("projector");
+  $("pj-correct").textContent = P.classList.contains("revealed") && r.percent_correct != null ? `${r.percent_correct}% got it right` : "";
+  [...$("pj-opts").children].forEach((o, j) => {
+    o.querySelector(".pj-fill").style.width = (r.percent[j] || 0) + "%";
+    o.querySelector(".pj-pct").textContent = (r.percent[j] || 0) + "%";
+  });
+}
+async function pollResults() {
+  stopLive();
+  const q = Q.items[Q.cur];
+  if (!Q.room || !q || q.qid == null || $("projector").hidden) return;
+  try { showResults(await api(`api/polls/${Q.room.code}?qid=${q.qid}`)); } catch (e) {}
+  Q.liveTimer = setTimeout(pollResults, document.hidden ? 5000 : 1500);
+}
+function toggleResults() {
+  const on = $("projector").classList.toggle("results");
+  $("pj-results").textContent = on ? "Hide results (R)" : "Show results (R)";
 }
 function revealAnswer() {
   const q = Q.items[Q.cur]; const P = $("projector");
   if (P.classList.toggle("revealed")) {
     $("pj-exp").textContent = q.answer != null ? `Answer: ${LETTERS[q.answer]}. ${q.explanation || ""}` : (q.explanation || "");
     $("pj-reveal").textContent = "Hide answer";
+    if (Q.room) P.classList.add("results");
   } else { $("pj-exp").textContent = ""; $("pj-reveal").textContent = "Show answer"; }
+  $("pj-results").textContent = P.classList.contains("results") ? "Hide results (R)" : "Show results (R)";
+  if (Q.room) pushReveal(P.classList.contains("revealed"));
 }
 function openProjector(i) {
   Q.cur = i; $("projector").hidden = false; drawProjector();
@@ -647,7 +762,7 @@ function openProjector(i) {
   $("pj-reveal").focus();
 }
 function closeProjector() {
-  $("projector").hidden = true;
+  $("projector").hidden = true; stopLive();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 $("btn-questions").onclick = () => {
@@ -658,6 +773,8 @@ $("btn-questions").onclick = () => {
 $("btn-q-refresh").onclick = () => loadQuestions(false);
 $("btn-generate").onclick = () => loadQuestions(true);
 $("pj-reveal").onclick = revealAnswer;
+$("pj-class").onclick = startClass;
+$("pj-results").onclick = toggleResults;
 $("pj-close").onclick = closeProjector;
 $("pj-prev").onclick = () => { if (Q.cur > 0) { Q.cur--; drawProjector(); } };
 $("pj-next").onclick = () => { if (Q.cur < Q.items.length - 1) { Q.cur++; drawProjector(); } };
@@ -667,6 +784,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeProjector();
   else if (e.key === "ArrowRight") $("pj-next").click();
   else if (e.key === "ArrowLeft") $("pj-prev").click();
+  else if ((e.key === "r" || e.key === "R") && Q.room && !e.metaKey && !e.ctrlKey) toggleResults();
   else if (e.key === " " && document.activeElement === document.body) { e.preventDefault(); revealAnswer(); }
 });
 { const saved = readLS("frontrow_session"); if (saved && saved.id) { S.lastId = saved.id; $("btn-questions").disabled = false; } }
