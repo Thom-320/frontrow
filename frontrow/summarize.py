@@ -28,7 +28,7 @@ def resolve_llm_config() -> tuple[str, str, str] | None:
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if openai_key:
         return (
-            "https://api.openai.com/openai/v1/chat/completions",
+            "https://api.openai.com/v1/chat/completions",
             openai_key,
             env("FRONTROW_SUMMARY_MODEL") or "gpt-4o-mini",
         )
@@ -39,6 +39,41 @@ def resolve_llm_config() -> tuple[str, str, str] | None:
             base = f"{base}/v1/chat/completions"
         return base, "ollama", env("FRONTROW_SUMMARY_MODEL") or "llama3.2"
     return None
+
+
+def chat_completion(
+    messages: list[dict],
+    cfg: tuple[str, str, str],
+    timeout: float = 30.0,
+    temperature: float = 0.2,
+    json_mode: bool = False,
+    max_tokens: int | None = None,
+    extra: dict | None = None,
+    headers: dict | None = None,
+) -> str:
+    """POST an OpenAI-compatible chat completion and return the assistant text."""
+    url, api_key, model = cfg
+    payload: dict = {"model": model, "messages": messages, "temperature": temperature}
+    if json_mode and ("api.groq.com" in url or "api.openai.com" in url):
+        payload["response_format"] = {"type": "json_object"}
+    if max_tokens:
+        payload["max_tokens"] = int(max_tokens)
+    if extra:
+        payload.update(extra)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "frontrow/0.2",
+            **(headers or {}),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return str(data["choices"][0]["message"]["content"]).strip()
 
 
 def build_summary_prompt(meta: dict, notes: str, phrases: list[dict], photos: list[dict]) -> list[dict]:
@@ -86,26 +121,12 @@ def generate_summary(store: SessionStore, session: str | None = None, timeout: f
         raise RuntimeError(
             "No summary LLM configured. Set GROQ_API_KEY, OPENAI_API_KEY, FRONTROW_OLLAMA_URL, or FRONTROW_SUMMARY_URL."
         )
-    url, api_key, model = cfg
     ident = meta["id"]
     notes = store.read_notes(ident)
     phrases = store.phrases(ident)
     photos = store.photos(ident)
     messages = build_summary_prompt(meta, notes, phrases, photos)
 
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0.2}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "frontrow/0.2",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    content = str(data["choices"][0]["message"]["content"]).strip()
+    content = chat_completion(messages, cfg, timeout=timeout)
     store.save_summary(ident, content)
     return meta, content

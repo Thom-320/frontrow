@@ -109,8 +109,31 @@ flowchart LR
 | `frontrow_transcript(minutes=10, session=None)` | Yes | Live provisional + firm transcript, speaker tags, and user scratchpad bullets |
 | `frontrow_photo(photo=None, session=None, window_s=90)` | Yes | Latest/named board or screen JPEG (`image/jpeg`) + ±90 s spoken transcript around it |
 | `frontrow_search(query, session=None, limit=15)` | Yes | Full-text BM25 search across all past and current sessions via SQLite FTS5 |
+| `frontrow_questions(minutes=10, count=3, generate=False, session=None)` | Yes | Questions a teacher can ask about what was just explained: free question-bank matches, plus (with `generate=true`) new multiple-choice questions written by Muse via OpenCode Go |
 
 All tool outputs sanitize invisible Unicode/control characters and wrap transcript text inside per-call randomized `<live_transcript id="...">` fences with `provenance.untrusted_content = true`.
+
+---
+
+## Suggested Questions for Teachers
+
+While a class is being transcribed, the teacher taps **Questions** in the PWA (or calls `frontrow_questions` / `frontrow questions`):
+
+1. **From the bank ($0, no model call):** keywords from the last 5–30 minutes are matched against your question bank (SQLite FTS5, accent-insensitive). Point `FRONTROW_QUESTION_BANK` at a JSONL file or a folder of `.jsonl` files, one question per line:
+   ```json
+   {"id": "f1", "stem": "…", "options": ["…", "…", "…", "…"], "answer": "C", "explanation": "…", "topic": "Kinematics"}
+   ```
+2. **Create with AI (one call, only when the teacher presses it):** the recent transcript *text* (never audio) goes to **Muse Spark via OpenCode Go**, which writes multiple-choice questions grounded only in what was explained. This intentionally does not reuse the summary model.
+3. The teacher edits any text, picks the correct option, discards what they don't want, and hits **Project**: a full-screen view for the board with *Show answer* (Space), ←/→ to move between questions and Esc to close. Nothing reaches students without the teacher.
+
+| Variable | Default |
+|---|---|
+| `OPENCODE_API_KEY` or `FRONTROW_QUESTIONS_KEY_FILE` | — (required only for *Create with AI*) |
+| `FRONTROW_QUESTIONS_MODEL` | `muse-spark-1.3-contributor` |
+| `FRONTROW_QUESTIONS_URL` | `https://opencode.ai/inference/go/openai/v1/chat/completions` |
+| `FRONTROW_QUESTIONS_EFFORT` | `low` (`none` to omit) |
+
+Roadmap: v2 adds a QR so students answer from their phones and the teacher sees the live % correct. See [`docs/ROADMAP-preguntas.md`](docs/ROADMAP-preguntas.md).
 
 ---
 
@@ -161,6 +184,7 @@ Safari suspends `AudioContext` when the screen locks. See [`ios/README.md`](ios/
 ## Development
 
 ```bash
+pip install -e '.[test]'   # Pillow, used by the screen tests
 python3 -m unittest discover -s tests -v
 ```
 

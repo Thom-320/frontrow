@@ -16,6 +16,7 @@ local = ["faster-whisper>=1.0.0"]
 live = ["vosk>=0.3.45"]
 screen = ["pillow>=10.0.0"]
 all = ["faster-whisper>=1.0.0", "vosk>=0.3.45", "pillow>=10.0.0"]
+test = ["pillow>=10.0.0"]
 
 [project.scripts]
 frontrow = "frontrow.cli:main"

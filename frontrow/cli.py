@@ -140,6 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     p_sum = sub.add_parser("summarize", help="Generate Granola-style enhanced Markdown notes")
     p_sum.add_argument("--session", help="Optional session id or title fragment (default latest)")
 
+    p_q = sub.add_parser("questions", help="Suggest questions about the last minutes of a class (bank; --generate uses Muse)")
+    p_q.add_argument("--session", help="Optional session id or title fragment (default latest)")
+    p_q.add_argument("--minutes", type=float, default=10)
+    p_q.add_argument("--count", type=int, default=3)
+    p_q.add_argument("--generate", action="store_true", help="Also write new questions with Muse via OpenCode Go")
+
     p_mac, _ = sub.add_parser("mac", help="Run macOS audio sensor"), None
     p_scr = sub.add_parser("screen", help="Run privacy-guarded passive screen sensor")
 
@@ -170,6 +176,16 @@ def main(argv: list[str] | None = None) -> int:
         store = SessionStore(data_dir)
         _, md = generate_summary(store, session=args.session)
         print(md)
+        return 0
+    if args.cmd == "questions":
+        from frontrow.questions import QuestionBank, format_questions, suggest_questions
+        data_dir = env("FRONTROW_DATA_DIR", "LIVE_EARS_DATA_DIR", str(Path.home() / ".local" / "share" / "frontrow"))
+        store = SessionStore(data_dir)
+        result = suggest_questions(
+            store, args.session, minutes=args.minutes, count=args.count,
+            generate=args.generate, bank=QuestionBank.from_env(store),
+        )
+        print(format_questions(result))
         return 0
     return 0
 
